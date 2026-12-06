@@ -1,0 +1,415 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light" data-palette="paper">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#244b5a">
+  <meta name="description" content="研笺 · PaperFolio — 离线优先的学术论文精读、三色高亮批注与双链知识图谱工作台。">
+  <title>研笺 · PaperFolio</title>
+  <link rel="icon" type="image/svg+xml" href="./icon.svg">
+  <link rel="manifest" href="./manifest.webmanifest">
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+  <div class="ambient-glow" aria-hidden="true"></div>
+
+  <div class="shell">
+    <header class="topbar">
+      <div class="brand">
+        <img src="./icon.svg" width="34" height="34" alt="PaperFolio">
+        <div>
+          <strong>研笺</strong>
+          <span class="subtitle">PaperFolio</span>
+        </div>
+      </div>
+
+      <nav class="view-tabs" role="tablist" aria-label="主视图切换">
+        <button class="view-tab" id="tab-reader" role="tab" aria-selected="true" aria-controls="view-reader" data-view="reader">精读台</button>
+        <button class="view-tab" id="tab-graph" role="tab" aria-selected="false" aria-controls="view-graph" data-view="graph">双链图谱</button>
+        <button class="view-tab" id="tab-settings" role="tab" aria-selected="false" aria-controls="view-settings" data-view="settings">设置与备份</button>
+      </nav>
+
+      <div class="topbar-actions">
+        <button class="icon-btn" id="btn-palette" type="button" title="命令面板 (Ctrl+K)">⌘K 搜索</button>
+        <button class="icon-btn" id="btn-shortcuts" type="button" title="快捷键 (?)">?</button>
+        <button class="icon-btn" id="btn-quick-theme" type="button" title="切换浅色/深色">☾</button>
+      </div>
+    </header>
+
+    <!-- View 1: 精读台 (Reader) -->
+    <main id="view-reader" class="reader-stage" role="tabpanel" aria-labelledby="tab-reader">
+      <!-- Left: Paper Library -->
+      <aside class="panel library-panel" aria-label="文献库">
+        <div class="panel-head compact-head">
+          <div class="eyebrow-wrap">
+            <h2 class="eyebrow">文献库</h2>
+            <span class="pill" id="library-count">0 篇</span>
+          </div>
+          <button class="btn-secondary btn-xs" id="btn-new-paper" type="button">+ 新建</button>
+        </div>
+
+        <input type="search" id="library-search" class="full-input" placeholder="筛选标题、作者、#标签…" aria-label="筛选文献库">
+
+        <div class="drop-zone" id="import-dropzone" tabindex="0" role="button" aria-label="拖入或选择 Markdown、TXT、PDF 文件">
+          <input type="file" id="file-import-input" accept=".md,.markdown,.txt,.pdf,text/markdown,text/plain,application/pdf" hidden>
+          <span class="drop-title">拖入或点击导入文件</span>
+          <span class="drop-sub">支持 .md / .txt / .pdf 本地解析</span>
+        </div>
+
+        <form class="inline-form arxiv-form" id="arxiv-form">
+          <input type="text" id="arxiv-input" placeholder="arXiv ID 或链接，如 2305.14314" aria-label="输入 arXiv ID 或链接">
+          <button class="btn-secondary btn-xs" type="submit">导入</button>
+        </form>
+
+        <ul class="paper-list" id="paper-list" aria-label="论文列表"></ul>
+      </aside>
+
+      <!-- Center: Reading Pane -->
+      <section class="panel reading-panel" aria-label="论文精读区">
+        <div class="reader-header">
+          <div class="reader-title-block">
+            <div class="eyebrow-wrap">
+              <span class="eyebrow" id="reader-venue-year">PAPER</span>
+              <a class="today-chip source-link" id="reader-source-link" href="#" target="_blank" rel="noopener noreferrer" hidden>原文链接 ↗</a>
+            </div>
+            <h1 class="reader-title" id="reader-title">加载中…</h1>
+            <p class="reader-authors muted" id="reader-authors"></p>
+            <div class="tag-row" id="reader-tags"></div>
+          </div>
+
+          <div class="reader-actions">
+            <button class="btn-secondary btn-xs" id="btn-toggle-edit" type="button">编辑原文</button>
+            <button class="btn-secondary btn-xs" id="btn-export-paper-md" type="button" title="导出当前论文为 Obsidian Markdown">导出 .md</button>
+            <button class="btn-quiet btn-xs" id="btn-toggle-dock" type="button" aria-expanded="true" title="折叠或展开右侧论文卡片">收起卡片</button>
+          </div>
+        </div>
+
+        <div class="reader-toolbar">
+          <div class="hl-tools" role="group" aria-label="三色高亮工具">
+            <span class="toolbar-label">选中高亮：</span>
+            <button class="hl-btn hl-btn-amber" type="button" data-hl-color="amber" title="快捷键 1：核心论点">
+              <span class="dot dot-amber"></span>核心论点
+            </button>
+            <button class="hl-btn hl-btn-teal" type="button" data-hl-color="teal" title="快捷键 2：方法创新">
+              <span class="dot dot-teal"></span>方法创新
+            </button>
+            <button class="hl-btn hl-btn-rose" type="button" data-hl-color="rose" title="快捷键 3：局限待疑">
+              <span class="dot dot-rose"></span>局限待疑
+            </button>
+          </div>
+
+          <label class="font-control" title="调整阅读字号">
+            <span class="toolbar-label">字号</span>
+            <input type="range" id="reader-font-slider" class="quiet-slider" min="13" max="22" step="1" value="16">
+            <output id="reader-font-out">16px</output>
+          </label>
+        </div>
+
+        <!-- Rendered Article Mode -->
+        <article id="reader-article" class="reader-article" tabindex="0"></article>
+
+        <!-- Raw Markdown Edit Mode -->
+        <div id="reader-editor-wrap" class="reader-editor-wrap" hidden>
+          <div class="edit-meta-grid">
+            <label>论文标题<input type="text" id="edit-title" placeholder="论文标题"></label>
+            <label>作者<input type="text" id="edit-authors" placeholder="作者列表"></label>
+            <label>会议/期刊<input type="text" id="edit-venue" placeholder="如 NeurIPS 2017"></label>
+            <label>年份<input type="text" id="edit-year" placeholder="2024"></label>
+            <label>来源链接 / arXiv<input type="text" id="edit-source" placeholder="https://arxiv.org/abs/..."></label>
+            <label>标签（逗号分隔）<input type="text" id="edit-tags" placeholder="transformer, llm, peft"></label>
+          </div>
+          <label class="edit-body-label">
+            <span>正文与双链笔记（支持 Markdown、<code>[[论文标题]]</code> 双链与 <code>#标签</code>）</span>
+            <textarea id="edit-content" rows="14" spellcheck="false"></textarea>
+          </label>
+          <div class="row">
+            <button class="btn-primary btn-xs" id="btn-save-edit" type="button">保存并返回阅读</button>
+            <button class="btn-quiet btn-xs" id="btn-cancel-edit" type="button">取消</button>
+          </div>
+        </div>
+
+        <!-- Inline Highlights & Notes -->
+        <section class="highlights-section" aria-label="本文高亮批注">
+          <div class="sub-head">
+            <h3 class="section-title">本文高亮与批注</h3>
+            <span class="muted small" id="paper-hl-count">0 条</span>
+          </div>
+          <ul class="hl-list" id="paper-hl-list"></ul>
+        </section>
+      </section>
+
+      <!-- Right: Collapsible Paper Card & AI Reading Assistant -->
+      <aside class="panel dock-panel" id="dock-panel" aria-label="论文卡片与 AI 助教">
+        <div class="dock-tabs" role="tablist">
+          <button class="btn-chip dock-tab" id="dock-tab-card" role="tab" aria-selected="true" aria-pressed="true" data-dock="card">论文卡片</button>
+          <button class="btn-chip dock-tab" id="dock-tab-ai" role="tab" aria-selected="false" aria-pressed="false" data-dock="ai">AI 精读助教</button>
+        </div>
+
+        <!-- Paper Card -->
+        <div id="dock-card" class="dock-pane">
+          <p class="muted small dock-hint">结构化提炼四要素，自动保存并同步导出至 Obsidian。支持在卡片中使用 <code>[[双链]]</code>。</p>
+          <div class="card-fields">
+            <label class="card-field">
+              <span>核心问题 <small class="muted">Problem</small></span>
+              <textarea id="card-problem" rows="3" placeholder="这篇论文试图解决什么痛点？"></textarea>
+            </label>
+            <label class="card-field">
+              <span>方法创新 <small class="muted">Method</small></span>
+              <textarea id="card-method" rows="3" placeholder="核心架构、算法或理论假设是什么？"></textarea>
+            </label>
+            <label class="card-field">
+              <span>实验结果 <small class="muted">Experiments</small></span>
+              <textarea id="card-experiments" rows="3" placeholder="关键基准、消融实验与量化结论…"></textarea>
+            </label>
+            <label class="card-field">
+              <span>局限与待疑 <small class="muted">Limitations</small></span>
+              <textarea id="card-limitations" rows="3" placeholder="边界条件、算力瓶颈或待复现疑问…"></textarea>
+            </label>
+          </div>
+
+          <div class="links-box">
+            <h4 class="eyebrow">双链与反向链接</h4>
+            <div class="link-chips" id="dock-links-list"></div>
+          </div>
+        </div>
+
+        <!-- AI Assistant -->
+        <div id="dock-ai" class="dock-pane" hidden>
+          <div class="ai-status-row">
+            <span class="pill" id="ai-mode-badge">离线提示词模式</span>
+            <button class="btn-quiet btn-xs" id="btn-go-ai-settings" type="button">配置 BYOK</button>
+          </div>
+          <p class="muted small dock-hint" id="ai-mode-desc">未配置 API Key 时，将自动组装包含正文与三色高亮的结构化提示词，一键复制即可投喂任意大模型。</p>
+
+          <div class="preset-group ai-presets">
+            <button class="btn-chip ai-preset" type="button" data-ai-task="summary" aria-pressed="true">三句话总结</button>
+            <button class="btn-chip ai-preset" type="button" data-ai-task="method" aria-pressed="false">拆解方法</button>
+            <button class="btn-chip ai-preset" type="button" data-ai-task="critique" aria-pressed="false">审稿找局限</button>
+            <button class="btn-chip ai-preset" type="button" data-ai-task="card" aria-pressed="false">生成卡片</button>
+          </div>
+
+          <div class="ai-custom-box">
+            <textarea id="ai-custom-question" rows="2" placeholder="可选：输入你的自定义追问（留空则执行上方预设任务）…"></textarea>
+            <button class="btn-primary full-btn" id="btn-ai-run" type="button">生成结构化提示词</button>
+          </div>
+
+          <div class="ai-output-wrap">
+            <div class="sub-head">
+              <span class="eyebrow" id="ai-output-label">提示词 / 助教回复</span>
+              <div class="row">
+                <button class="btn-quiet btn-xs" id="btn-ai-copy" type="button">复制</button>
+                <button class="btn-quiet btn-xs" id="btn-ai-apply" type="button" title="将结果追加到论文卡片的局限/备注">记入卡片</button>
+              </div>
+            </div>
+            <textarea id="ai-output" rows="9" readonly placeholder="点击上方按钮生成提示词或调用已配置的 OpenAI 兼容接口…"></textarea>
+          </div>
+        </div>
+      </aside>
+    </main>
+
+    <!-- View 2: 双链图谱 (Graph & Notes) -->
+    <section id="view-graph" class="graph-stage" role="tabpanel" aria-labelledby="tab-graph" hidden>
+      <div class="panel graph-panel">
+        <div class="panel-head">
+          <div>
+            <div class="eyebrow-wrap">
+              <h2 class="eyebrow">BI-DIRECTIONAL GRAPH</h2>
+              <span class="today-chip" id="graph-stats">0 篇论文 · 0 个标签</span>
+            </div>
+            <h3 class="panel-title">双链知识图谱</h3>
+          </div>
+
+          <div class="row">
+            <label class="font-control" title="缩放图谱">
+              <span class="toolbar-label">缩放</span>
+              <input type="range" id="graph-zoom-slider" class="quiet-slider" min="70" max="140" step="5" value="100">
+            </label>
+            <button class="btn-secondary btn-xs" id="btn-export-all-md" type="button">导出 Obsidian (.md)</button>
+            <button class="btn-quiet btn-xs" id="btn-copy-all-md" type="button">复制 Markdown</button>
+          </div>
+        </div>
+
+        <div class="graph-legend">
+          <span class="legend-item"><i class="lg-dot lg-paper"></i>论文节点（点击精读）</span>
+          <span class="legend-item"><i class="lg-dot lg-tag"></i>#标签（点击筛选）</span>
+          <span class="legend-item"><i class="lg-dot lg-ghost"></i>待建 [[双链]]</span>
+          <span class="legend-item"><i class="lg-line lg-wiki"></i>双链引用</span>
+          <span class="legend-item"><i class="lg-line lg-tag-edge"></i>标签归属</span>
+        </div>
+
+        <div class="graph-canvas-wrap">
+          <svg id="knowledge-graph-svg" viewBox="0 0 760 440" role="img" aria-label="论文双链与标签知识图谱"></svg>
+        </div>
+      </div>
+
+      <div class="panel inbox-panel">
+        <div class="panel-head">
+          <div>
+            <h2 class="eyebrow">EXCERPT INBOX</h2>
+            <h3 class="panel-title">三色高亮与批注汇总</h3>
+          </div>
+          <div class="preset-group" id="inbox-color-filters" role="group" aria-label="按高亮颜色筛选">
+            <button class="btn-chip" type="button" data-filter-color="all" aria-pressed="true">全部</button>
+            <button class="btn-chip" type="button" data-filter-color="amber" aria-pressed="false">核心论点</button>
+            <button class="btn-chip" type="button" data-filter-color="teal" aria-pressed="false">方法创新</button>
+            <button class="btn-chip" type="button" data-filter-color="rose" aria-pressed="false">局限待疑</button>
+          </div>
+        </div>
+
+        <div class="tag-filter-bar" id="tag-filter-bar" aria-label="按标签筛选"></div>
+        <ul class="inbox-list" id="inbox-list"></ul>
+      </div>
+    </section>
+
+    <!-- View 3: 设置与备份 (Settings & Backup) -->
+    <section id="view-settings" class="studio-grid" role="tabpanel" aria-labelledby="tab-settings" hidden>
+      <div class="panel">
+        <div class="panel-head">
+          <div>
+            <h2 class="eyebrow">APPEARANCE &amp; AI</h2>
+            <h3 class="panel-title">外观与 BYOK 助教配置</h3>
+          </div>
+        </div>
+
+        <div class="setting-group">
+          <span class="setting-label">明暗主题</span>
+          <div class="preset-group" id="theme-chips">
+            <button class="btn-chip" type="button" data-theme-choice="system" aria-pressed="true">跟随系统</button>
+            <button class="btn-chip" type="button" data-theme-choice="light" aria-pressed="false">浅色</button>
+            <button class="btn-chip" type="button" data-theme-choice="dark" aria-pressed="false">深色</button>
+          </div>
+        </div>
+
+        <div class="setting-group">
+          <span class="setting-label">纸墨配色</span>
+          <div class="preset-group" id="palette-chips">
+            <button class="btn-chip" type="button" data-palette-choice="paper" aria-pressed="true">暖纸 Paper</button>
+            <button class="btn-chip" type="button" data-palette-choice="moss" aria-pressed="false">青苔 Moss</button>
+          </div>
+        </div>
+
+        <div class="setting-group">
+          <span class="setting-label">正文默认字号</span>
+          <div class="master-row">
+            <span>阅读字号</span>
+            <input type="range" id="settings-font-slider" class="quiet-slider" min="13" max="22" step="1" value="16">
+            <output id="settings-font-out">16px</output>
+          </div>
+        </div>
+
+        <hr class="divider">
+
+        <h4 class="section-title">AI 精读助教（可选 BYOK）</h4>
+        <p class="muted small">密钥仅保存在当前浏览器本地 <code>localStorage</code>，不经过任何第三方中转服务器；留空则自动使用离线提示词模式。</p>
+
+        <form id="ai-config-form" class="custom-grid ai-config-grid">
+          <label class="span-2">
+            <span>API Base URL（OpenAI 兼容）</span>
+            <input type="text" id="cfg-ai-url" placeholder="https://api.openai.com/v1">
+          </label>
+          <label>
+            <span>模型名称 Model</span>
+            <input type="text" id="cfg-ai-model" placeholder="gpt-4o-mini">
+          </label>
+          <label>
+            <span>API Key（本地存储）</span>
+            <div class="key-input-wrap">
+              <input type="password" id="cfg-ai-key" placeholder="sk-..." autocomplete="off">
+              <button class="btn-quiet btn-xs" id="btn-toggle-key-vis" type="button">显示</button>
+            </div>
+          </label>
+          <div class="row span-2">
+            <button class="btn-primary btn-xs" type="submit">保存 AI 配置</button>
+            <button class="btn-secondary btn-xs" id="btn-clear-ai-key" type="button">清除密钥</button>
+          </div>
+        </form>
+      </div>
+
+      <div class="panel">
+        <div class="panel-head">
+          <div>
+            <h2 class="eyebrow">DATA &amp; CRYPTO BACKUP</h2>
+            <h3 class="panel-title">本地数据与加密备份</h3>
+          </div>
+        </div>
+
+        <div class="backup-block">
+          <h4 class="section-title">明文 JSON 备份</h4>
+          <p class="muted small">包含全部论文、三色高亮、论文卡片与双链笔记（明文导出会自动剔除 API Key）。</p>
+          <div class="row">
+            <button class="btn-secondary btn-xs" id="btn-export-json" type="button">导出明文 JSON</button>
+            <label class="file-btn btn-secondary btn-xs">
+              导入明文 JSON
+              <input type="file" id="input-import-json" accept=".json,application/json" hidden>
+            </label>
+          </div>
+        </div>
+
+        <hr class="divider">
+
+        <div class="backup-block">
+          <h4 class="section-title">AES-256-GCM 加密备份</h4>
+          <p class="muted small">使用浏览器原生 Web Crypto API（PBKDF2-SHA256 210,000 次迭代 + AES-256-GCM）端到端加密，适合跨设备网盘同步。</p>
+          <label class="card-field">
+            <span>加密 / 解密口令（至少 4 位）</span>
+            <input type="password" id="backup-passphrase" placeholder="输入备份口令…" autocomplete="off">
+          </label>
+          <div class="row" style="margin-top: 10px;">
+            <button class="btn-primary btn-xs" id="btn-export-enc" type="button">加密导出 (.pfenc.json)</button>
+            <label class="file-btn btn-secondary btn-xs">
+              解密导入
+              <input type="file" id="input-import-enc" accept=".json,.pfenc.json,application/json" hidden>
+            </label>
+          </div>
+        </div>
+
+        <hr class="divider">
+
+        <div class="backup-block">
+          <h4 class="section-title">重置工作台</h4>
+          <p class="muted small">恢复内置的两篇经典论文精读示例（Transformer &amp; LoRA）。</p>
+          <button class="btn-quiet btn-xs danger-btn" id="btn-reset-demo" type="button">重置为内置示例</button>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <!-- Floating Selection Highlight Bar -->
+  <div id="selection-bar" class="selection-bar" role="toolbar" aria-label="快捷三色高亮" hidden>
+    <button class="hl-btn hl-btn-amber" type="button" data-hl-color="amber"><span class="dot dot-amber"></span>核心论点</button>
+    <button class="hl-btn hl-btn-teal" type="button" data-hl-color="teal"><span class="dot dot-teal"></span>方法创新</button>
+    <button class="hl-btn hl-btn-rose" type="button" data-hl-color="rose"><span class="dot dot-rose"></span>局限待疑</button>
+  </div>
+
+  <!-- Command Palette Dialog (Ctrl+K) -->
+  <dialog id="palette-dialog" class="modal" aria-label="命令面板">
+    <input type="search" id="palette-input" placeholder="搜索论文、高亮、#标签，或输入命令…" autocomplete="off">
+    <ul id="palette-list" class="palette-list" role="listbox"></ul>
+  </dialog>
+
+  <!-- Keyboard Shortcuts Dialog (?) -->
+  <dialog id="shortcuts-dialog" class="modal" aria-label="键盘快捷键">
+    <div class="panel-head compact-head">
+      <h3 class="panel-title">键盘快捷键</h3>
+      <button class="btn-quiet btn-xs" id="btn-close-shortcuts" type="button">关闭</button>
+    </div>
+    <dl class="shortcuts-list">
+      <div><dt><kbd>Ctrl</kbd> + <kbd>K</kbd></dt><dd>打开全局命令与搜索面板</dd></div>
+      <div><dt><kbd>?</kbd></dt><dd>打开快捷键说明</dd></div>
+      <div><dt><kbd>1</kbd> / <kbd>2</kbd> / <kbd>3</kbd></dt><dd>选中文本后快速三色高亮（论点 / 方法 / 局限）</dd></div>
+      <div><dt><kbd>[</kbd> / <kbd>]</kbd></dt><dd>切换上一篇 / 下一篇论文</dd></div>
+      <div><dt><kbd>Alt</kbd> + <kbd>1</kbd> / <kbd>2</kbd> / <kbd>3</kbd></dt><dd>切换 精读台 / 双链图谱 / 设置与备份</dd></div>
+      <div><dt><kbd>Esc</kbd></dt><dd>关闭弹窗或取消当前选择</dd></div>
+    </dl>
+  </dialog>
+
+  <!-- Toast & PWA Update Notice -->
+  <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+  <div id="update-notice" class="update-notice" hidden>
+    <span>发现新版本研笺，刷新即可启用。</span>
+    <button class="btn-primary btn-xs" id="btn-reload-sw" type="button">立即刷新</button>
+  </div>
+
+  <script type="module" src="./app.js"></script>
+</body>
+</html>

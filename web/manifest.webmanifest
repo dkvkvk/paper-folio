@@ -1,0 +1,18 @@
+{
+  "name": "研笺 · PaperFolio",
+  "short_name": "PaperFolio",
+  "description": "离线优先的学术论文精读、三色高亮批注与双链知识图谱工作台。",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#f6f2ea",
+  "theme_color": "#244b5a",
+  "icons": [
+    {
+      "src": "./icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ]
+}

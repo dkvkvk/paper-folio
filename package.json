@@ -1,0 +1,14 @@
+{
+  "name": "paper-folio",
+  "version": "1.0.0",
+  "description": "研笺 · PaperFolio — Local-first academic paper, Markdown & PDF reading workbench with 3-color highlights, bi-directional knowledge graph, and Obsidian export.",
+  "type": "module",
+  "private": true,
+  "scripts": {
+    "test": "node --test scripts/check-paper-folio.cjs",
+    "check": "node --check web/store.js && node --check web/graph.js && node --check web/pdf-extract.js && node --check web/app.js && node --check web/sw.js"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}
