@@ -13,6 +13,13 @@ export const HIGHLIGHT_COLORS = {
 
 export const VALID_COLORS = Object.keys(HIGHLIGHT_COLORS);
 
+export const PAPER_STATUSES = {
+  "to-read": { id: "to-read", label: "待读" },
+  reading: { id: "reading", label: "精读中" },
+  done: { id: "done", label: "已精读" },
+};
+export const VALID_STATUSES = Object.keys(PAPER_STATUSES);
+
 function makeId(prefix = "id") {
   if (globalThis.crypto && typeof globalThis.crypto.randomUUID === "function") {
     return `${prefix}_${globalThis.crypto.randomUUID().slice(0, 8)}`;
@@ -31,6 +38,8 @@ export function createDemoPapers() {
       year: "2017",
       source: "https://arxiv.org/abs/1706.03762",
       arxivId: "1706.03762",
+      status: "done",
+      rating: 5,
       tags: ["transformer", "self-attention", "architecture"],
       createdAt: now,
       updatedAt: now,
@@ -85,6 +94,8 @@ export function createDemoPapers() {
       year: "2022",
       source: "https://arxiv.org/abs/2106.09685",
       arxivId: "2106.09685",
+      status: "reading",
+      rating: 5,
       tags: ["peft", "llm", "fine-tuning"],
       createdAt: now,
       updatedAt: now,
@@ -174,6 +185,8 @@ function normalizePaper(p) {
     year: String(p?.year || "").trim(),
     source: String(p?.source || "").trim(),
     arxivId: String(p?.arxivId || "").trim(),
+    status: VALID_STATUSES.includes(p?.status) ? p.status : "to-read",
+    rating: Math.max(0, Math.min(5, Math.round(Number(p?.rating) || 0))),
     tags: Array.isArray(p?.tags)
       ? Array.from(new Set(p.tags.map((t) => String(t).replace(/^#/, "").trim().toLowerCase()).filter(Boolean)))
       : [],
@@ -410,6 +423,130 @@ export function updateSettings(state, patch = {}) {
   });
 }
 
+export function applyHighlightToCard(state, paperId, highlightId) {
+  const paper = state.papers.find((p) => p.id === paperId);
+  if (!paper) return state;
+  const hl = paper.highlights.find((h) => h.id === highlightId);
+  if (!hl) return state;
+  const fieldMap = { amber: "problem", teal: "method", rose: "limitations" };
+  const field = fieldMap[hl.color] || "problem";
+  const snippet = hl.note ? `${hl.note}（摘：“${hl.quote}”）` : `“${hl.quote}”`;
+  const existing = String(paper.card?.[field] || "").trim();
+  const nextVal = existing ? `${existing}\n- ${snippet}` : snippet;
+  return updatePaperCard(state, paperId, { [field]: nextVal });
+}
+
+export function extractHeadings(markdown = "") {
+  const lines = String(markdown || "").split(/\r?\n/);
+  const headings = [];
+  let idx = 0;
+  for (const line of lines) {
+    const m = line.match(/^(#{2,3})\s+(.+?)\s*$/);
+    if (m) {
+      headings.push({
+        id: `sec-${idx++}`,
+        level: m[1].length,
+        text: m[2].replace(/\*\*/g, "").trim(),
+      });
+    }
+  }
+  return headings;
+}
+
+export function generateBibtex(paper) {
+  const firstAuthor = String(paper.authors || "unknown")
+    .split(/[,;&]|\band\b/i)[0]
+    .trim()
+    .split(/\s+/)
+    .pop()
+    ?.toLowerCase()
+    .replace(/[^a-z0-9]/g, "") || "paper";
+  const year = String(paper.year || new Date().getFullYear()).replace(/[^0-9]/g, "") || "2026";
+  const firstWord = (String(paper.title || "note").match(/[a-zA-Z0-9]+/) || ["note"])[0].toLowerCase();
+  const citeKey = `${firstAuthor}${year}${firstWord}`;
+  const isConf = /neurips|iclr|icml|acl|emnlp|cvpr|iccv|eccv|aaai|sigir|kdd|www|chi/i.test(paper.venue || "");
+  const entryType = isConf ? "inproceedings" : paper.arxivId && !paper.venue ? "misc" : "article";
+  const venueField = isConf ? "booktitle" : "journal";
+
+  const fields = [
+    `  title = {${String(paper.title || "").trim()}}`,
+    `  author = {${String(paper.authors || "Unknown").replace(/,\s*/g, " and ")}}`,
+    `  year = {${year}}`,
+  ];
+  if (paper.venue) fields.push(`  ${venueField} = {${paper.venue}}`);
+  if (paper.arxivId) {
+    fields.push(`  eprint = {${paper.arxivId}}`);
+    fields.push(`  archivePrefix = {arXiv}`);
+  }
+  if (paper.source) fields.push(`  url = {${paper.source}}`);
+
+  return `@${entryType}{${citeKey},\n${fields.join(",\n")}\n}`;
+}
+
+export function generateAllBibtex(papers = []) {
+  return papers.map((p) => generateBibtex(p)).join("\n\n");
+}
+
+export function parseBibtex(bibText) {
+  const text = String(bibText || "");
+  const entries = [];
+  const entryRegex = /@(\w+)\s*\{\s*([^,\s]+)\s*,([\s\S]*?)\n\s*\}(?=\s*@|\s*$)/g;
+  let match;
+  while ((match = entryRegex.exec(text)) !== null) {
+    const body = match[3];
+    const fields = {};
+    const fieldRegex = /(\w+)\s*=\s*(?:\{((?:[^{}]|\{[^{}]*\})*)\}|"([^"]*)"|(\d+))/g;
+    let fm;
+    while ((fm = fieldRegex.exec(body)) !== null) {
+      const key = fm[1].toLowerCase();
+      const val = (fm[2] ?? fm[3] ?? fm[4] ?? "").replace(/\s+/g, " ").replace(/[{}]/g, "").trim();
+      fields[key] = val;
+    }
+    if (!fields.title) continue;
+    const arxivId = fields.eprint || (fields.url?.match(/(\d{4}\.\d{4,5}(?:v\d+)?)/)?.[1] || "");
+    entries.push({
+      title: fields.title,
+      authors: (fields.author || "").replace(/\s+and\s+/gi, ", "),
+      venue: fields.booktitle || fields.journal || (arxivId ? "arXiv Preprint" : ""),
+      year: fields.year || "",
+      source: fields.url || (arxivId ? `https://arxiv.org/abs/${arxivId}` : ""),
+      arxivId,
+      status: "to-read",
+      rating: 0,
+      tags: ["bibtex", ...(arxivId ? ["arxiv"] : [])],
+      content: [
+        `## ${fields.title}`,
+        "",
+        fields.abstract ? `### 摘要\n${fields.abstract}\n` : "通过 BibTeX 导入。点击「编辑原文」粘贴正文或摘要开始精读与三色高亮。",
+        "",
+        "## 核心笔记",
+        "- 使用 `[[论文标题]]` 建立双链，使用 `#标签` 归类主题。 #bibtex",
+      ].join("\n"),
+    });
+  }
+  return entries;
+}
+
+export function exportComparisonMatrixMarkdown(papers = []) {
+  const escCell = (s) => String(s || "—").replace(/\r?\n/g, " ").replace(/\|/g, "\\|").trim() || "—";
+  const lines = [
+    "# 研笺 · PaperFolio 跨论文横向对比矩阵",
+    "",
+    `> 共对比 ${papers.length} 篇文献 · 导出时间：${new Date().toISOString().slice(0, 10)}`,
+    "",
+    "| 论文 | 会议/年份 | 状态与评级 | 核心问题 | 方法创新 | 实验结果 | 局限与待疑 |",
+    "| --- | --- | --- | --- | --- | --- | --- |",
+  ];
+  for (const p of papers) {
+    const statusLabel = PAPER_STATUSES[p.status]?.label || "待读";
+    const stars = p.rating ? "★".repeat(p.rating) : "未评";
+    lines.push(
+      `| [[${escCell(p.title)}]] | ${escCell([p.venue, p.year].filter(Boolean).join(" · "))} | ${statusLabel} ${stars} | ${escCell(p.card?.problem)} | ${escCell(p.card?.method)} | ${escCell(p.card?.experiments)} | ${escCell(p.card?.limitations)} |`
+    );
+  }
+  return lines.join("\n");
+}
+
 function escapeYaml(str) {
   const s = String(str || "").replace(/\r?\n/g, " ").trim();
   return `"${s.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
@@ -426,6 +563,8 @@ export function exportPaperToObsidianMarkdown(paper, backlinks = []) {
     `authors: ${escapeYaml(paper.authors || "Unknown")}`,
     `venue: ${escapeYaml(paper.venue || "")}`,
     `year: ${escapeYaml(paper.year || "")}`,
+    `status: ${escapeYaml(paper.status || "to-read")}`,
+    `rating: ${Number(paper.rating) || 0}`,
     `source: ${escapeYaml(paper.source || "")}`,
     ...(paper.arxivId ? [`arxiv: ${escapeYaml(paper.arxivId)}`] : []),
     "tags:",

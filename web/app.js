@@ -1,5 +1,6 @@
 import {
   HIGHLIGHT_COLORS,
+  PAPER_STATUSES,
   VALID_COLORS,
   createDefaultState,
   loadState,
@@ -12,6 +13,12 @@ import {
   addHighlight,
   updateHighlight,
   deleteHighlight,
+  applyHighlightToCard,
+  extractHeadings,
+  generateBibtex,
+  generateAllBibtex,
+  parseBibtex,
+  exportComparisonMatrixMarkdown,
   updateSettings,
   exportPaperToObsidianMarkdown,
   exportWorkspaceToObsidianMarkdown,
@@ -38,6 +45,10 @@ let isEditMode = false;
 let activeDockTab = "card";
 let activeAiTask = "summary";
 let libraryQuery = "";
+let libraryStatusFilter = "all";
+let focusReadMode = false;
+let reviewDeck = [];
+let reviewIndex = 0;
 let graphTagFilter = null;
 let inboxColorFilter = "all";
 let graphZoom = 100;
@@ -238,6 +249,7 @@ function renderPaperMarkdown(content, highlights) {
     listItems = [];
   };
 
+  let secIdx = 0;
   for (const rawLine of lines) {
     const trimmed = rawLine.trim();
     if (!trimmed) {
@@ -249,7 +261,8 @@ function renderPaperMarkdown(content, highlights) {
     if (hMatch) {
       flushList();
       const level = Math.min(3, hMatch[1].length);
-      blocks.push(`<h${level}>${renderInlineMarkdown(escapeHtml(hMatch[2]))}</h${level}>`);
+      const idAttr = level >= 2 ? ` id="sec-${secIdx++}"` : "";
+      blocks.push(`<h${level}${idAttr}>${renderInlineMarkdown(escapeHtml(hMatch[2]))}</h${level}>`);
       continue;
     }
 
@@ -315,7 +328,11 @@ function openPaper(paperId) {
 function renderLibrary() {
   const listEl = $("#paper-list");
   const q = libraryQuery.trim().toLowerCase();
+  $$("[data-lib-status]").forEach((btn) => {
+    btn.setAttribute("aria-pressed", String(btn.dataset.libStatus === libraryStatusFilter));
+  });
   const filtered = state.papers.filter((p) => {
+    if (libraryStatusFilter !== "all" && (p.status || "to-read") !== libraryStatusFilter) return false;
     if (!q) return true;
     const hay = `${p.title} ${p.authors} ${p.venue} ${p.year} ${(p.tags || []).join(" ")}`.toLowerCase();
     return hay.includes(q.replace(/^#/, ""));
@@ -334,10 +351,12 @@ function renderLibrary() {
     li.className = `paper-item${p.id === state.activePaperId ? " active" : ""}`;
     li.dataset.paperId = p.id;
 
-    const metaParts = [p.venue || p.year || "本地文献", `${p.highlights.length} 条高亮`].filter(Boolean);
+    const statusKey = p.status || "to-read";
+    const stars = p.rating ? `★${p.rating}` : "";
+    const metaParts = [p.venue || p.year || "本地文献", `${p.highlights.length} 条高亮`, stars].filter(Boolean);
     li.innerHTML = `
       <div class="paper-item-main">
-        <span class="paper-item-title">${escapeHtml(p.title)}</span>
+        <span class="paper-item-title"><i class="status-dot status-dot-${escapeHtml(statusKey)}" title="${escapeHtml(PAPER_STATUSES[statusKey]?.label || "待读")}"></i>${escapeHtml(p.title)}</span>
         <span class="paper-item-meta">${escapeHtml(metaParts.join(" · "))}</span>
       </div>
       <button type="button" class="paper-del-btn" data-del-paper="${escapeHtml(p.id)}" title="删除这篇论文" aria-label="删除 ${escapeHtml(p.title)}">×</button>
@@ -365,6 +384,7 @@ function renderPaperHighlights(paper) {
       <div class="hl-card-head">
         <span class="hl-badge"><span class="dot dot-${h.color}"></span>${escapeHtml(meta.label)}</span>
         <div class="row">
+          <button type="button" class="btn-quiet btn-xs" data-to-card="${escapeHtml(h.id)}" title="将此高亮与批注填入右侧论文卡片">填入卡片</button>
           <button type="button" class="btn-quiet btn-xs" data-cycle-hl="${escapeHtml(h.id)}" title="切换高亮颜色">换色</button>
           <button type="button" class="btn-quiet btn-xs danger-btn" data-del-hl="${escapeHtml(h.id)}" title="删除这条高亮">删除</button>
         </div>
@@ -427,6 +447,26 @@ function renderReaderView() {
   $("#reader-authors").textContent = paper.authors || "作者待补充";
   $("#reader-venue-year").textContent = [paper.venue, paper.year].filter(Boolean).join(" · ") || "PAPER";
 
+  // Status & 5-Star Rating
+  const statusSel = $("#reader-status-select");
+  if (statusSel) statusSel.value = paper.status || "to-read";
+  const starsEl = $("#reader-stars");
+  if (starsEl) {
+    const rating = Number(paper.rating) || 0;
+    starsEl.innerHTML = [1, 2, 3, 4, 5]
+      .map((n) => `<button type="button" class="star-btn${n <= rating ? " on" : ""}" data-rate="${n}" title="评为 ${n} 星" aria-label="${n} 星">★</button>`)
+      .join("");
+  }
+
+  // Focus reading mode state
+  const stage = $("#view-reader");
+  const focusBtn = $("#btn-focus-read");
+  if (stage && focusBtn) {
+    stage.classList.toggle("focus-mode", focusReadMode);
+    focusBtn.setAttribute("aria-pressed", String(focusReadMode));
+    focusBtn.textContent = focusReadMode ? "退出沉浸" : "沉浸";
+  }
+
   const srcLink = $("#reader-source-link");
   if (paper.source && /^https?:\/\//i.test(paper.source)) {
     srcLink.href = paper.source;
@@ -444,9 +484,11 @@ function renderReaderView() {
   const article = $("#reader-article");
   const editorWrap = $("#reader-editor-wrap");
   const toggleBtn = $("#btn-toggle-edit");
+  const tocEl = $("#reader-toc");
 
   if (isEditMode) {
     article.hidden = true;
+    tocEl.hidden = true;
     editorWrap.hidden = false;
     toggleBtn.textContent = "返回阅读";
     $("#edit-title").value = paper.title;
@@ -456,11 +498,31 @@ function renderReaderView() {
     $("#edit-source").value = paper.source;
     $("#edit-tags").value = (paper.tags || []).join(", ");
     $("#edit-content").value = paper.content;
+
+    // Quick [[wikilink]] insert bar
+    const others = state.papers.filter((p) => p.id !== paper.id).slice(0, 8);
+    const wlBar = $("#editor-wikilink-bar");
+    if (wlBar) {
+      wlBar.innerHTML = others.length
+        ? `<span class="small muted">快捷插入双链：</span>` +
+          others.map((p) => `<button type="button" class="tag-chip" data-insert-wl="${escapeHtml(p.title)}">+ [[${escapeHtml(p.title.slice(0, 26))}${p.title.length > 26 ? "…" : ""}]]</button>`).join("")
+        : "";
+    }
   } else {
     article.hidden = false;
     editorWrap.hidden = true;
     toggleBtn.textContent = "编辑原文";
     article.innerHTML = renderPaperMarkdown(paper.content, paper.highlights);
+
+    // Auto TOC jump strip
+    const headings = extractHeadings(paper.content);
+    if (headings.length >= 2) {
+      tocEl.hidden = false;
+      tocEl.innerHTML = `<span class="toolbar-label">目录：</span>` +
+        headings.map((h) => `<button type="button" class="toc-chip${h.level === 3 ? " sub" : ""}" data-jump-sec="${escapeHtml(h.id)}">${escapeHtml(h.text)}</button>`).join("");
+    } else {
+      tocEl.hidden = true;
+    }
   }
 
   renderPaperHighlights(paper);
@@ -657,6 +719,69 @@ function renderGraphView() {
 
   renderTagFilterBar(graph.allTags);
   renderExcerptInbox();
+  renderComparisonMatrix();
+}
+
+function renderComparisonMatrix() {
+  const tbody = $("#comparison-matrix-body");
+  if (!tbody) return;
+  const rows = state.papers.filter((p) => {
+    if (!graphTagFilter) return true;
+    return collectPaperLinks(p).tags.includes(graphTagFilter);
+  });
+  if (rows.length === 0) {
+    tbody.innerHTML = `<tr><td colspan="5" class="muted">当前标签下暂无可对比的文献。</td></tr>`;
+    return;
+  }
+  tbody.innerHTML = rows
+    .map((p) => {
+      const statusLabel = PAPER_STATUSES[p.status]?.label || "待读";
+      const stars = p.rating ? "★".repeat(p.rating) : "";
+      return `
+        <tr>
+          <td>
+            <button type="button" class="matrix-paper-link" data-open-paper="${escapeHtml(p.id)}">${escapeHtml(p.title)}</button>
+            <div class="small muted">${escapeHtml([p.venue, p.year].filter(Boolean).join(" · "))}</div>
+            <div class="small"><i class="status-dot status-dot-${escapeHtml(p.status || "to-read")}"></i>${escapeHtml(statusLabel)} <span style="color: var(--accent-warm)">${stars}</span></div>
+          </td>
+          <td>${escapeHtml(p.card?.problem || "—")}</td>
+          <td>${escapeHtml(p.card?.method || "—")}</td>
+          <td>${escapeHtml(p.card?.experiments || "—")}</td>
+          <td>${escapeHtml(p.card?.limitations || "—")}</td>
+        </tr>
+      `;
+    })
+    .join("");
+}
+
+function openReviewModal() {
+  const deck = [];
+  for (const paper of state.papers) {
+    for (const hl of paper.highlights) {
+      deck.push({ paper, hl });
+    }
+  }
+  if (deck.length === 0) {
+    showToast("暂无三色高亮可供复习，请先在精读台划句标注");
+    return;
+  }
+  reviewDeck = deck;
+  reviewIndex = 0;
+  renderReviewCard();
+  $("#review-dialog").showModal();
+}
+
+function renderReviewCard() {
+  const item = reviewDeck[reviewIndex];
+  if (!item) return;
+  const meta = HIGHLIGHT_COLORS[item.hl.color] || HIGHLIGHT_COLORS.amber;
+  $("#review-progress").textContent = `${reviewIndex + 1} / ${reviewDeck.length}`;
+  $("#review-color-badge").innerHTML = `<span class="dot dot-${item.hl.color}"></span>${escapeHtml(meta.label)}`;
+  $("#review-paper-title").textContent = item.paper.title;
+  $("#review-quote").textContent = `“${item.hl.quote}”`;
+  $("#review-note").textContent = item.hl.note || "（这条高亮暂未填写批注，试着用自己的话复述其核心含义）";
+  $("#review-answer").hidden = true;
+  $("#btn-review-reveal").textContent = "显示批注";
 }
 
 function highlightGraphNeighborhood(svg, nodeId, edges) {
@@ -847,6 +972,23 @@ async function handleImportedFile(file) {
   const name = file.name || "未命名文献";
   const lower = name.toLowerCase();
 
+  if (lower.endsWith(".bib")) {
+    const text = await file.text();
+    const entries = parseBibtex(text);
+    if (entries.length === 0) {
+      showToast("未在 .bib 文件中识别到有效 BibTeX 条目");
+      return;
+    }
+    for (const entry of entries) {
+      state = addPaper(state, entry);
+    }
+    persist();
+    isEditMode = false;
+    renderReaderView();
+    showToast(`成功从 BibTeX 导入 ${entries.length} 篇文献`);
+    return;
+  }
+
   if (lower.endsWith(".pdf")) {
     const buf = await file.arrayBuffer();
     const res = await extractPdfText(buf, { fileName: name });
@@ -894,6 +1036,10 @@ function buildPaletteItems(query) {
     { label: "切换到 双链图谱与高亮汇总", kind: "视图", run: () => switchView("graph") },
     { label: "切换到 设置与加密备份", kind: "视图", run: () => switchView("settings") },
     { label: "新建空白论文笔记", kind: "操作", run: () => createBlankPaper() },
+    { label: "切换沉浸精读模式 (F)", kind: "阅读", run: () => { focusReadMode = !focusReadMode; renderReaderView(); } },
+    { label: "复制当前论文 BibTeX 引用", kind: "引用", run: () => { const p = getActivePaper(); if (p) copyText(generateBibtex(p), "已复制 BibTeX 引用"); } },
+    { label: "开始三色高亮闪卡复习", kind: "复习", run: () => openReviewModal() },
+    { label: "导出跨论文对比矩阵 Markdown", kind: "导出", run: () => { downloadText("paperfolio-matrix.md", exportComparisonMatrixMarkdown(state.papers), "text/markdown;charset=utf-8"); showToast("已导出跨论文对比矩阵"); } },
     { label: "导出当前论文为 Obsidian Markdown", kind: "导出", run: () => exportActivePaperMd() },
     {
       label: "切换浅色 / 深色主题",
@@ -1453,6 +1599,118 @@ function bindEvents() {
     }
   });
 
+  // v2.0: Library status filter
+  $("#library-status-filters")?.addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-lib-status]");
+    if (!btn) return;
+    libraryStatusFilter = btn.dataset.libStatus;
+    renderLibrary();
+  });
+
+  // v2.0: Reader status & 5-star rating
+  $("#reader-status-select")?.addEventListener("change", (e) => {
+    const paper = getActivePaper();
+    if (!paper) return;
+    state = updatePaper(state, paper.id, { status: e.target.value });
+    persist();
+    renderLibrary();
+    showToast(`阅读状态已更新为「${PAPER_STATUSES[e.target.value]?.label || e.target.value}」`);
+  });
+
+  $("#reader-stars")?.addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-rate]");
+    const paper = getActivePaper();
+    if (!btn || !paper) return;
+    const rate = Number(btn.dataset.rate);
+    const nextRate = paper.rating === rate ? 0 : rate;
+    state = updatePaper(state, paper.id, { rating: nextRate });
+    persist();
+    renderReaderView();
+  });
+
+  // v2.0: Copy BibTeX & Export All BibTeX
+  $("#btn-copy-bibtex")?.addEventListener("click", () => {
+    const paper = getActivePaper();
+    if (!paper) return;
+    copyText(generateBibtex(paper), "已复制 BibTeX 引用格式");
+  });
+
+  $("#btn-export-all-bib")?.addEventListener("click", () => {
+    downloadText("paperfolio-library.bib", generateAllBibtex(state.papers), "application/x-bibtex;charset=utf-8");
+    showToast(`已导出全部 ${state.papers.length} 篇文献 BibTeX`);
+  });
+
+  // v2.0: Focus Reading Mode
+  $("#btn-focus-read")?.addEventListener("click", () => {
+    focusReadMode = !focusReadMode;
+    renderReaderView();
+  });
+
+  // v2.0: Auto TOC jump
+  $("#reader-toc")?.addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-jump-sec]");
+    if (!btn) return;
+    const target = document.getElementById(btn.dataset.jumpSec);
+    target?.scrollIntoView({ behavior: "smooth", block: "start" });
+  });
+
+  // v2.0: Quick [[wikilink]] insert in editor
+  $("#editor-wikilink-bar")?.addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-insert-wl]");
+    if (!btn) return;
+    const ta = $("#edit-content");
+    const snippet = `[[${btn.dataset.insertWl}]]`;
+    const start = ta.selectionStart ?? ta.value.length;
+    const end = ta.selectionEnd ?? ta.value.length;
+    ta.value = ta.value.slice(0, start) + snippet + ta.value.slice(end);
+    ta.focus();
+    ta.selectionStart = ta.selectionEnd = start + snippet.length;
+  });
+
+  // v2.0: Highlight -> Paper Card 1-click fill
+  $("#paper-hl-list")?.addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-to-card]");
+    const paper = getActivePaper();
+    if (!btn || !paper) return;
+    state = applyHighlightToCard(state, paper.id, btn.dataset.toCard);
+    persist();
+    renderDock(getActivePaper());
+    showToast("已填入右侧论文卡片对应维度");
+  });
+
+  // v2.0: Comparison Matrix actions
+  $("#comparison-matrix-body")?.addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-open-paper]");
+    if (btn) openPaper(btn.dataset.openPaper);
+  });
+  $("#btn-export-matrix-md")?.addEventListener("click", () => {
+    downloadText("paperfolio-matrix.md", exportComparisonMatrixMarkdown(state.papers), "text/markdown;charset=utf-8");
+    showToast("已导出跨论文横向对比矩阵 (.md)");
+  });
+  $("#btn-copy-matrix-md")?.addEventListener("click", () => {
+    copyText(exportComparisonMatrixMarkdown(state.papers), "已复制对比矩阵 Markdown 表格");
+  });
+
+  // v2.0: Active Recall Highlight Review Modal
+  $("#btn-open-review")?.addEventListener("click", openReviewModal);
+  $("#btn-close-review")?.addEventListener("click", () => $("#review-dialog").close());
+  $("#btn-review-reveal")?.addEventListener("click", () => {
+    const ans = $("#review-answer");
+    ans.hidden = !ans.hidden;
+    $("#btn-review-reveal").textContent = ans.hidden ? "显示批注" : "隐藏批注";
+  });
+  $("#btn-review-next")?.addEventListener("click", () => {
+    if (!reviewDeck.length) return;
+    reviewIndex = (reviewIndex + 1) % reviewDeck.length;
+    renderReviewCard();
+  });
+  $("#btn-review-open-paper")?.addEventListener("click", () => {
+    const item = reviewDeck[reviewIndex];
+    if (!item) return;
+    $("#review-dialog").close();
+    openPaper(item.paper.id);
+  });
+
   // Global keyboard shortcuts
   document.addEventListener("keydown", (e) => {
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
@@ -1476,9 +1734,19 @@ function bindEvents() {
     }
     if (e.key === "Escape") {
       hideSelectionBar();
+      if (focusReadMode) {
+        focusReadMode = false;
+        renderReaderView();
+      }
       return;
     }
     if (activeView === "reader" && !isEditMode) {
+      if (e.key.toLowerCase() === "f") {
+        e.preventDefault();
+        focusReadMode = !focusReadMode;
+        renderReaderView();
+        return;
+      }
       if (e.key === "1" || e.key === "2" || e.key === "3") {
         const selText = window.getSelection()?.toString().trim();
         if (selText && selText.length >= 2) {
@@ -1527,4 +1795,8 @@ function registerServiceWorker() {
 applyAppearance();
 renderReaderView();
 bindEvents();
+const initialHash = window.location.hash.replace(/^#/, "");
+if (initialHash === "graph" || initialHash === "settings") {
+  switchView(initialHash);
+}
 registerServiceWorker();

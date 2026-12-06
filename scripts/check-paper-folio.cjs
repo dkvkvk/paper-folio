@@ -231,3 +231,51 @@ test("Service Worker shellFiles completeness and manifest.webmanifest validity",
     assert.ok(fs.existsSync(iconPath), `Manifest icon ${icon.src} must exist`);
   }
 });
+
+test("v2.0: reading status, 5-star rating, and Obsidian YAML export", async () => {
+  const { store } = await loadModules();
+  let state = store.createDefaultState();
+  assert.equal(state.papers[0].status, "done");
+  assert.equal(state.papers[0].rating, 5);
+
+  state = store.updatePaper(state, state.papers[1].id, { status: "done", rating: 4 });
+  assert.equal(state.papers[1].status, "done");
+  assert.equal(state.papers[1].rating, 4);
+
+  const md = store.exportPaperToObsidianMarkdown(state.papers[1], []);
+  assert.match(md, /status: "done"/);
+  assert.match(md, /rating: 4/);
+});
+
+test("v2.0: BibTeX citation generator and .bib parser roundtrip", async () => {
+  const { store } = await loadModules();
+  const state = store.createDefaultState();
+  const bib = store.generateBibtex(state.papers[0]);
+  assert.match(bib, /@inproceedings\{vaswani2017attention,/);
+  assert.match(bib, /title = \{Attention Is All You Need\}/);
+  assert.match(bib, /eprint = \{1706\.03762\}/);
+
+  const allBib = store.generateAllBibtex(state.papers);
+  const parsed = store.parseBibtex(allBib);
+  assert.equal(parsed.length, 2);
+  assert.equal(parsed[0].title, "Attention Is All You Need");
+  assert.equal(parsed[1].arxivId, "2106.09685");
+});
+
+test("v2.0: highlight-to-card fill, TOC heading extraction, and comparison matrix Markdown", async () => {
+  const { store } = await loadModules();
+  let state = store.createDefaultState();
+  const paper = state.papers[0];
+
+  const headings = store.extractHeadings(paper.content);
+  assert.equal(headings.length, 4);
+  assert.equal(headings[0].id, "sec-0");
+
+  state = store.applyHighlightToCard(state, paper.id, "hl_demo_2");
+  assert.match(state.papers[0].card.method, /Multi-Head/);
+
+  const matrixMd = store.exportComparisonMatrixMarkdown(state.papers);
+  assert.match(matrixMd, /跨论文横向对比矩阵/);
+  assert.match(matrixMd, /\[\[Attention Is All You Need\]\]/);
+  assert.match(matrixMd, /\[\[LoRA: Low-Rank Adaptation of Large Language Models\]\]/);
+});

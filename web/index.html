@@ -12,7 +12,7 @@
   <script>
     (function () {
       try {
-        var raw = localStorage.getItem("paperfolio.state.v1");
+        var raw = localStorage.getItem("paper-folio:state:v1");
         var st = raw ? JSON.parse(raw) : null;
         var mode = (st && st.settings && st.settings.theme) || "system";
         var dark = mode === "dark" || (mode === "system" && window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches);
@@ -62,10 +62,17 @@
 
         <input type="search" id="library-search" class="full-input" placeholder="筛选标题、作者、#标签…" aria-label="筛选文献库">
 
-        <div class="drop-zone" id="import-dropzone" tabindex="0" role="button" aria-label="拖入或选择 Markdown、TXT、PDF 文件">
-          <input type="file" id="file-import-input" accept=".md,.markdown,.txt,.pdf,text/markdown,text/plain,application/pdf" hidden>
+        <div class="status-filter-row" id="library-status-filters" role="group" aria-label="按阅读状态筛选">
+          <button class="btn-chip" type="button" data-lib-status="all" aria-pressed="true">全部</button>
+          <button class="btn-chip" type="button" data-lib-status="to-read" aria-pressed="false">待读</button>
+          <button class="btn-chip" type="button" data-lib-status="reading" aria-pressed="false">精读中</button>
+          <button class="btn-chip" type="button" data-lib-status="done" aria-pressed="false">已精读</button>
+        </div>
+
+        <div class="drop-zone" id="import-dropzone" tabindex="0" role="button" aria-label="拖入或选择 Markdown、TXT、PDF、BibTeX 文件">
+          <input type="file" id="file-import-input" accept=".md,.markdown,.txt,.pdf,.bib,text/markdown,text/plain,application/pdf" hidden>
           <span class="drop-title">拖入或点击导入文件</span>
-          <span class="drop-sub">支持 .md / .txt / .pdf 本地解析</span>
+          <span class="drop-sub">支持 .md / .txt / .pdf / .bib 本地解析</span>
         </div>
 
         <form class="inline-form arxiv-form" id="arxiv-form">
@@ -82,6 +89,12 @@
           <div class="reader-title-block">
             <div class="eyebrow-wrap">
               <span class="eyebrow" id="reader-venue-year">PAPER</span>
+              <select id="reader-status-select" class="status-select" aria-label="阅读状态">
+                <option value="to-read">待读</option>
+                <option value="reading">精读中</option>
+                <option value="done">已精读</option>
+              </select>
+              <div class="star-bar" id="reader-stars" role="group" aria-label="论文评级"></div>
               <a class="today-chip source-link" id="reader-source-link" href="#" target="_blank" rel="noopener noreferrer" hidden>原文链接 ↗</a>
             </div>
             <h1 class="reader-title" id="reader-title">加载中…</h1>
@@ -91,7 +104,9 @@
 
           <div class="reader-actions">
             <button class="btn-secondary btn-xs" id="btn-toggle-edit" type="button">编辑原文</button>
+            <button class="btn-secondary btn-xs" id="btn-copy-bibtex" type="button" title="一键复制 BibTeX 引用">BibTeX</button>
             <button class="btn-secondary btn-xs" id="btn-export-paper-md" type="button" title="导出当前论文为 Obsidian Markdown">导出 .md</button>
+            <button class="btn-quiet btn-xs" id="btn-focus-read" type="button" aria-pressed="false" title="沉浸精读模式 (F)">沉浸</button>
             <button class="btn-quiet btn-xs" id="btn-toggle-dock" type="button" aria-expanded="true" title="折叠或展开右侧论文卡片">收起卡片</button>
           </div>
         </div>
@@ -117,6 +132,9 @@
           </label>
         </div>
 
+        <!-- Auto TOC Jump Strip -->
+        <nav id="reader-toc" class="reader-toc" aria-label="论文章节目录" hidden></nav>
+
         <!-- Rendered Article Mode -->
         <article id="reader-article" class="reader-article" tabindex="0"></article>
 
@@ -132,6 +150,7 @@
           </div>
           <label class="edit-body-label">
             <span>正文与双链笔记（支持 Markdown、<code>[[论文标题]]</code> 双链与 <code>#标签</code>）</span>
+            <div class="editor-wikilink-bar" id="editor-wikilink-bar" aria-label="快捷插入双链"></div>
             <textarea id="edit-content" rows="14" spellcheck="false"></textarea>
           </label>
           <div class="row">
@@ -236,6 +255,7 @@
               <span class="toolbar-label">缩放</span>
               <input type="range" id="graph-zoom-slider" class="quiet-slider" min="70" max="140" step="5" value="100">
             </label>
+            <button class="btn-secondary btn-xs" id="btn-export-all-bib" type="button" title="导出全部文献为 .bib 文件">导出 .bib</button>
             <button class="btn-secondary btn-xs" id="btn-export-all-md" type="button">导出 Obsidian (.md)</button>
             <button class="btn-quiet btn-xs" id="btn-copy-all-md" type="button">复制 Markdown</button>
           </div>
@@ -265,11 +285,40 @@
             <button class="btn-chip" type="button" data-filter-color="amber" aria-pressed="false">核心论点</button>
             <button class="btn-chip" type="button" data-filter-color="teal" aria-pressed="false">方法创新</button>
             <button class="btn-chip" type="button" data-filter-color="rose" aria-pressed="false">局限待疑</button>
+            <button class="btn-primary btn-xs" id="btn-open-review" type="button" title="将三色高亮转化为闪卡抽背复习">闪卡复习</button>
           </div>
         </div>
 
         <div class="tag-filter-bar" id="tag-filter-bar" aria-label="按标签筛选"></div>
         <ul class="inbox-list" id="inbox-list"></ul>
+      </div>
+
+      <!-- v2.0: Paper Comparison Matrix -->
+      <div class="panel matrix-panel">
+        <div class="panel-head">
+          <div>
+            <h2 class="eyebrow">COMPARISON MATRIX</h2>
+            <h3 class="panel-title">跨论文横向对比矩阵</h3>
+          </div>
+          <div class="row">
+            <button class="btn-secondary btn-xs" id="btn-export-matrix-md" type="button">导出对比表 .md</button>
+            <button class="btn-quiet btn-xs" id="btn-copy-matrix-md" type="button">复制表格</button>
+          </div>
+        </div>
+        <div class="matrix-table-wrap">
+          <table class="matrix-table" id="comparison-matrix-table">
+            <thead>
+              <tr>
+                <th>论文与评级</th>
+                <th>核心问题 Problem</th>
+                <th>方法创新 Method</th>
+                <th>实验结果 Experiments</th>
+                <th>局限与待疑 Limitations</th>
+              </tr>
+            </thead>
+            <tbody id="comparison-matrix-body"></tbody>
+          </table>
+        </div>
       </div>
     </section>
 
@@ -411,8 +460,38 @@
       <div><dt><kbd>1</kbd> / <kbd>2</kbd> / <kbd>3</kbd></dt><dd>选中文本后快速三色高亮（论点 / 方法 / 局限）</dd></div>
       <div><dt><kbd>[</kbd> / <kbd>]</kbd></dt><dd>切换上一篇 / 下一篇论文</dd></div>
       <div><dt><kbd>Alt</kbd> + <kbd>1</kbd> / <kbd>2</kbd> / <kbd>3</kbd></dt><dd>切换 精读台 / 双链图谱 / 设置与备份</dd></div>
-      <div><dt><kbd>Esc</kbd></dt><dd>关闭弹窗或取消当前选择</dd></div>
+      <div><dt><kbd>F</kbd></dt><dd>切换沉浸精读模式（隐藏两侧栏专注阅读）</dd></div>
+      <div><dt><kbd>Esc</kbd></dt><dd>关闭弹窗、退出沉浸模式或取消当前选择</dd></div>
     </dl>
+  </dialog>
+
+  <!-- v2.0: Active Recall Highlight Flashcard Review Modal -->
+  <dialog id="review-dialog" class="modal review-modal" aria-label="高亮闪卡复习">
+    <div class="panel-head compact-head">
+      <div class="eyebrow-wrap">
+        <span class="eyebrow">ACTIVE RECALL</span>
+        <span class="pill" id="review-progress">1 / 1</span>
+      </div>
+      <button class="btn-quiet btn-xs" id="btn-close-review" type="button">关闭</button>
+    </div>
+    <div class="review-card-box" id="review-card-box">
+      <div class="row" style="justify-content: space-between; margin-bottom: 10px;">
+        <span class="hl-badge" id="review-color-badge"></span>
+        <span class="small muted" id="review-paper-title"></span>
+      </div>
+      <blockquote class="review-quote" id="review-quote"></blockquote>
+      <div class="review-answer" id="review-answer" hidden>
+        <span class="eyebrow">你的批注</span>
+        <p id="review-note"></p>
+      </div>
+    </div>
+    <div class="row" style="justify-content: space-between; margin-top: 14px;">
+      <button class="btn-secondary btn-xs" id="btn-review-reveal" type="button">显示批注</button>
+      <div class="row">
+        <button class="btn-quiet btn-xs" id="btn-review-open-paper" type="button">跳转原文 ↗</button>
+        <button class="btn-primary btn-xs" id="btn-review-next" type="button">下一张 →</button>
+      </div>
+    </div>
   </dialog>
 
   <!-- Toast & PWA Update Notice -->

@@ -817,6 +817,170 @@ kbd { font-family: var(--font-mono); font-size: 0.76rem; padding: 3px 7px; borde
 
 [hidden] { display: none !important; }
 
+/* v2.0: Library Status Filter, Stars, TOC, Focus Reading Mode */
+.status-filter-row {
+  display: flex;
+  gap: 5px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+.status-filter-row .btn-chip {
+  padding: 3px 9px;
+  font-size: 0.74rem;
+}
+.status-dot {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  margin-right: 5px;
+  vertical-align: 1px;
+}
+.status-dot-to-read { background: var(--muted); }
+.status-dot-reading { background: var(--accent-warm); }
+.status-dot-done { background: var(--ok); }
+
+.status-select {
+  font-size: 0.76rem !important;
+  padding: 2px 8px !important;
+  border-radius: 999px !important;
+  background: var(--surface-alt) !important;
+  border: 1px solid var(--border) !important;
+  color: var(--text) !important;
+  cursor: pointer;
+}
+
+.star-bar {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+.star-btn {
+  padding: 1px 2px;
+  border: 0;
+  background: transparent;
+  color: var(--border-strong);
+  font-size: 0.92rem;
+  line-height: 1;
+  border-radius: 4px;
+}
+.star-btn.on { color: var(--accent-warm); }
+.star-btn:hover { transform: scale(1.15); }
+
+.reader-toc {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-bottom: 14px;
+  padding: 8px 10px;
+  border-radius: 12px;
+  background: var(--surface-alt);
+  border: 1px solid var(--border);
+}
+.toc-chip {
+  font-size: 0.76rem;
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: var(--surface-solid);
+  color: var(--muted);
+  border: 1px solid var(--border);
+}
+.toc-chip:hover { color: var(--accent); border-color: var(--accent); }
+.toc-chip.sub { opacity: 0.85; font-size: 0.72rem; }
+
+.editor-wikilink-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin: 4px 0 6px;
+}
+
+/* Focus Reading Mode */
+.reader-stage.focus-mode {
+  grid-template-columns: minmax(0, 780px) !important;
+  justify-content: center;
+}
+.reader-stage.focus-mode .library-panel,
+.reader-stage.focus-mode .dock-panel {
+  display: none !important;
+}
+#btn-focus-read[aria-pressed="true"] {
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 600;
+}
+
+/* v2.0: Comparison Matrix */
+.matrix-panel {
+  grid-column: 1 / -1;
+}
+.matrix-table-wrap {
+  overflow-x: auto;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+}
+.matrix-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.82rem;
+  line-height: 1.5;
+}
+.matrix-table th, .matrix-table td {
+  padding: 11px 13px;
+  text-align: left;
+  vertical-align: top;
+  border-bottom: 1px solid var(--border);
+}
+.matrix-table th {
+  background: var(--surface-alt);
+  color: var(--muted);
+  font-size: 0.75rem;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.matrix-table tr:last-child td { border-bottom: 0; }
+.matrix-table tbody tr:hover td { background: color-mix(in srgb, var(--accent-soft) 35%, transparent); }
+.matrix-paper-link {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--accent);
+  font-weight: 600;
+  text-align: left;
+  font-size: 0.86rem;
+}
+.matrix-paper-link:hover { text-decoration: underline; }
+
+/* v2.0: Active Recall Review Modal */
+.review-modal {
+  width: min(560px, calc(100vw - 24px));
+}
+.review-card-box {
+  padding: 16px 18px;
+  border-radius: 16px;
+  background: var(--surface-alt);
+  border: 1px solid var(--border);
+}
+.review-quote {
+  margin: 0;
+  font-family: var(--font-serif);
+  font-size: 1.05rem;
+  line-height: 1.75;
+  color: var(--text);
+}
+.review-answer {
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px dashed var(--border-strong);
+}
+.review-answer p {
+  margin: 6px 0 0;
+  font-size: 0.9rem;
+  line-height: 1.6;
+}
+
 /* Responsive Breakpoints */
 @media (max-width: 1100px) {
   .reader-stage, .reader-stage.dock-collapsed {
