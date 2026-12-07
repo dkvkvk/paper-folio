@@ -17,7 +17,9 @@
         var mode = (st && st.settings && st.settings.theme) || "system";
         var dark = mode === "dark" || (mode === "system" && window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches);
         document.documentElement.dataset.theme = dark ? "dark" : "light";
-        if (st && st.settings && st.settings.palette) document.documentElement.dataset.palette = st.settings.palette;
+        if (st && st.settings && (st.settings.palette === "paper" || st.settings.palette === "moss")) {
+          document.documentElement.dataset.palette = st.settings.palette;
+        }
       } catch (e) {}
     })();
   </script>
@@ -396,7 +398,7 @@
 
         <div class="backup-block">
           <h4 class="section-title">明文 JSON 备份</h4>
-          <p class="muted small">包含全部论文、三色高亮、论文卡片与双链笔记（明文导出会自动剔除 API Key）。</p>
+          <p class="muted small">包含全部论文、三色高亮、论文卡片与双链笔记（明文导出会自动剔除 API Key 并重置自定义 API Base URL）。</p>
           <div class="row">
             <button class="btn-secondary btn-xs" id="btn-export-json" type="button">导出明文 JSON</button>
             <label class="file-btn btn-secondary btn-xs">
@@ -412,7 +414,7 @@
           <h4 class="section-title">AES-256-GCM 加密备份</h4>
           <p class="muted small">使用浏览器原生 Web Crypto API（PBKDF2-SHA256 210,000 次迭代 + AES-256-GCM）端到端加密，适合跨设备网盘同步。</p>
           <label class="card-field">
-            <span>加密 / 解密口令（至少 4 位）</span>
+            <span>加密 / 解密口令（新加密至少 8 位）</span>
             <input type="password" id="backup-passphrase" placeholder="输入备份口令…" autocomplete="off">
           </label>
           <div class="row" style="margin-top: 10px;">

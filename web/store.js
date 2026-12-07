@@ -4,6 +4,9 @@
  */
 
 export const STORAGE_KEY = "paper-folio:state:v1";
+export const DEFAULT_AI_BASE_URL = "https://api.openai.com/v1";
+export const MIN_PBKDF2_ITERATIONS = 100000;
+export const MAX_PBKDF2_ITERATIONS = 600000;
 
 export const HIGHLIGHT_COLORS = {
   amber: { id: "amber", label: "核心论点", short: "论点", desc: "主旨、贡献、关键结论" },
@@ -149,6 +152,7 @@ export function createDefaultState() {
   const papers = createDemoPapers();
   return {
     version: 1,
+    _rev: 0,
     activePaperId: papers[0].id,
     papers,
     settings: {
@@ -156,7 +160,7 @@ export function createDefaultState() {
       palette: "paper", // paper | moss
       fontSize: 16,
       dockOpen: true,
-      aiBaseUrl: "https://api.openai.com/v1",
+      aiBaseUrl: DEFAULT_AI_BASE_URL,
       aiModel: "gpt-4o-mini",
       aiApiKey: "",
     },
@@ -218,8 +222,10 @@ export function normalizeState(raw) {
   const fontSize = Math.max(13, Math.min(22, Number(rawSettings.fontSize) || 16));
 
   const activeExists = papers.some((p) => p.id === raw.activePaperId);
+  const rev = Number.isInteger(raw._rev) && raw._rev >= 0 ? raw._rev : 0;
   return {
     version: 1,
+    _rev: rev,
     activePaperId: activeExists ? raw.activePaperId : papers[0].id,
     papers,
     settings: {
@@ -227,7 +233,7 @@ export function normalizeState(raw) {
       palette,
       fontSize,
       dockOpen: rawSettings.dockOpen !== false,
-      aiBaseUrl: String(rawSettings.aiBaseUrl || "https://api.openai.com/v1").trim(),
+      aiBaseUrl: String(rawSettings.aiBaseUrl || DEFAULT_AI_BASE_URL).trim(),
       aiModel: String(rawSettings.aiModel || "gpt-4o-mini").trim(),
       aiApiKey: String(rawSettings.aiApiKey || ""),
     },
@@ -245,13 +251,56 @@ export function loadState(storage = globalThis.localStorage) {
   }
 }
 
-export function saveState(state, storage = globalThis.localStorage) {
+export function saveState(state, storage = globalThis.localStorage, options = {}) {
   try {
-    if (!storage) return false;
-    storage.setItem(STORAGE_KEY, JSON.stringify(state));
-    return true;
-  } catch {
-    return false;
+    if (!storage) {
+      return { ok: false, conflict: false, error: "当前环境不支持本地存储。" };
+    }
+    const localRev = Number.isInteger(state?._rev) && state._rev >= 0 ? state._rev : 0;
+    let storedRev = 0;
+    try {
+      const existingRaw = storage.getItem(STORAGE_KEY);
+      if (existingRaw) {
+        const parsed = JSON.parse(existingRaw);
+        if (Number.isInteger(parsed?._rev) && parsed._rev >= 0) {
+          storedRev = parsed._rev;
+        }
+      }
+    } catch {
+      // Ignore corrupt existing storage when overwriting
+    }
+
+    if (!options.force && storedRev > localRev) {
+      return {
+        ok: false,
+        conflict: true,
+        localRev,
+        storedRev,
+        error: "检测到其他标签页已更新数据（版本冲突），已阻止覆盖。",
+      };
+    }
+
+    const nextRev = Math.max(localRev, storedRev) + 1;
+    const payload = { ...state, _rev: nextRev };
+    storage.setItem(STORAGE_KEY, JSON.stringify(payload));
+    if (state && typeof state === "object") {
+      state._rev = nextRev;
+    }
+    return { ok: true, rev: nextRev };
+  } catch (err) {
+    const isQuota =
+      err?.name === "QuotaExceededError" ||
+      err?.code === 22 ||
+      err?.code === 1014 ||
+      /quota/i.test(String(err?.message || ""));
+    return {
+      ok: false,
+      conflict: false,
+      quotaExceeded: isQuota,
+      error: isQuota
+        ? "本地存储空间已满（QuotaExceededError），请先导出备份或清理部分内容。"
+        : String(err?.message || "保存本地数据失败。"),
+    };
   }
 }
 
@@ -668,6 +717,58 @@ export function buildAiPrompt(paper, taskType = "summary", customQuestion = "") 
 
 /* ---------- Plaintext & AES-256-GCM PBKDF2 Encrypted Backup ---------- */
 
+export function validateBackupPayload(raw) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    throw new Error("无效的 PaperFolio 备份 JSON 格式。");
+  }
+  if (raw.format === "paper-folio-encrypted-v1") {
+    throw new Error("这是一个加密备份文件，请使用「加密导入」并输入口令。");
+  }
+  if (raw.format !== undefined && raw.format !== "paper-folio-backup-v1") {
+    throw new Error(`不支持的备份格式：${String(raw.format)}`);
+  }
+  const rawState = raw.format === "paper-folio-backup-v1" ? raw.data : raw;
+  if (!rawState || typeof rawState !== "object" || Array.isArray(rawState)) {
+    throw new Error("无效的 PaperFolio 备份数据结构。");
+  }
+  if (!Array.isArray(rawState.papers) || rawState.papers.length === 0) {
+    throw new Error("备份中不包含有效的论文列表。");
+  }
+  if (
+    rawState.settings !== undefined &&
+    (typeof rawState.settings !== "object" || rawState.settings === null || Array.isArray(rawState.settings))
+  ) {
+    throw new Error("备份中的设置字段（settings）格式无效。");
+  }
+  for (let i = 0; i < rawState.papers.length; i++) {
+    const p = rawState.papers[i];
+    if (!p || typeof p !== "object" || Array.isArray(p)) {
+      throw new Error(`第 ${i + 1} 篇论文条目已损坏。`);
+    }
+    if (typeof p.title !== "string" || !p.title.trim()) {
+      throw new Error(`第 ${i + 1} 篇论文缺少有效标题。`);
+    }
+    if (p.highlights !== undefined) {
+      if (!Array.isArray(p.highlights)) {
+        throw new Error(`第 ${i + 1} 篇论文的高亮字段格式无效。`);
+      }
+      for (let j = 0; j < p.highlights.length; j++) {
+        const h = p.highlights[j];
+        if (!h || typeof h !== "object" || Array.isArray(h) || typeof h.quote !== "string") {
+          throw new Error(`第 ${i + 1} 篇论文的第 ${j + 1} 条高亮已损坏。`);
+        }
+      }
+    }
+    if (p.tags !== undefined && !Array.isArray(p.tags)) {
+      throw new Error(`第 ${i + 1} 篇论文的标签字段格式无效。`);
+    }
+    if (p.card !== undefined && (typeof p.card !== "object" || p.card === null || Array.isArray(p.card))) {
+      throw new Error(`第 ${i + 1} 篇论文的卡片字段格式无效。`);
+    }
+  }
+  return rawState;
+}
+
 export function exportBackupJson(state) {
   const payload = {
     format: "paper-folio-backup-v1",
@@ -676,8 +777,9 @@ export function exportBackupJson(state) {
       ...state,
       settings: {
         ...state.settings,
-        // Never leak API key in plaintext backup by default? Keep empty for safety or keep?
-        // Keeping user settings intact except masking is safer; let's strip apiKey in plaintext export
+        // Strip both API key and custom base URL in plaintext exports to avoid leaking
+        // credentials or private/internal proxy endpoints.
+        aiBaseUrl: DEFAULT_AI_BASE_URL,
         aiApiKey: "",
       },
     },
@@ -686,14 +788,13 @@ export function exportBackupJson(state) {
 }
 
 export function importBackupJson(jsonText) {
-  const parsed = JSON.parse(String(jsonText || ""));
-  if (parsed?.format === "paper-folio-encrypted-v1") {
-    throw new Error("这是一个加密备份文件，请使用「加密导入」并输入口令。");
+  let parsed;
+  try {
+    parsed = JSON.parse(String(jsonText || ""));
+  } catch {
+    throw new Error("备份文件 JSON 解析失败。");
   }
-  const rawState = parsed?.format === "paper-folio-backup-v1" ? parsed.data : parsed;
-  if (!rawState || !Array.isArray(rawState.papers)) {
-    throw new Error("无效的 PaperFolio 备份 JSON 格式。");
-  }
+  const rawState = validateBackupPayload(parsed);
   return normalizeState(rawState);
 }
 
@@ -737,8 +838,8 @@ async function deriveAesKey(passphrase, salt, iterations = 210000) {
 
 export async function encryptBackup(state, passphrase) {
   const pass = String(passphrase || "");
-  if (pass.length < 4) {
-    throw new Error("加密口令长度至少需要 4 位字符。");
+  if (pass.length < 8) {
+    throw new Error("加密口令长度至少需要 8 位字符。");
   }
   const subtle = globalThis.crypto?.subtle;
   if (!subtle) throw new Error("当前环境不支持 Web Crypto API。");
@@ -784,10 +885,32 @@ export async function decryptBackup(encryptedJsonText, passphrase) {
   const subtle = globalThis.crypto?.subtle;
   if (!subtle) throw new Error("当前环境不支持 Web Crypto API。");
 
-  const iterations = Number(envelope.kdf?.iterations) || 210000;
-  const salt = base64ToBytes(envelope.salt);
-  const iv = base64ToBytes(envelope.iv);
-  const ciphertext = base64ToBytes(envelope.ciphertext);
+  const rawIterations = envelope.kdf?.iterations;
+  const iterations = rawIterations === undefined ? 210000 : Number(rawIterations);
+  if (!Number.isInteger(iterations) || iterations < MIN_PBKDF2_ITERATIONS || iterations > MAX_PBKDF2_ITERATIONS) {
+    throw new Error(`不支持的 PBKDF2 迭代次数（需在 ${MIN_PBKDF2_ITERATIONS} 至 ${MAX_PBKDF2_ITERATIONS} 之间）。`);
+  }
+
+  let salt;
+  let iv;
+  let ciphertext;
+  try {
+    salt = base64ToBytes(envelope.salt);
+    iv = base64ToBytes(envelope.iv);
+    ciphertext = base64ToBytes(envelope.ciphertext);
+  } catch {
+    throw new Error("加密备份参数编码无效。");
+  }
+  if (salt.length !== 16) {
+    throw new Error("加密备份 salt 长度无效（应为 16 字节）。");
+  }
+  if (iv.length !== 12) {
+    throw new Error("加密备份 iv 长度无效（应为 12 字节）。");
+  }
+  if (ciphertext.length === 0) {
+    throw new Error("加密备份密文为空。");
+  }
+
   const key = await deriveAesKey(pass, salt, iterations);
 
   let plainBuf;
@@ -798,10 +921,12 @@ export async function decryptBackup(encryptedJsonText, passphrase) {
   }
 
   const decoded = new TextDecoder().decode(plainBuf);
-  const parsed = JSON.parse(decoded);
-  const rawState = parsed?.data || parsed;
-  if (!rawState || !Array.isArray(rawState.papers)) {
-    throw new Error("解密后的数据格式无效。");
+  let parsed;
+  try {
+    parsed = JSON.parse(decoded);
+  } catch {
+    throw new Error("解密后的数据 JSON 解析失败。");
   }
+  const rawState = validateBackupPayload(parsed);
   return normalizeState(rawState);
 }

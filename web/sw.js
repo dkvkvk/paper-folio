@@ -24,8 +24,13 @@ self.addEventListener("install", (event) => {
       if (!response.ok) throw new Error("Failed to cache " + path);
       await cache.put(urlFor(path), response);
     }));
-    await self.skipWaiting();
   })());
+});
+
+self.addEventListener("message", (event) => {
+  if (event.data && event.data.type === "SKIP_WAITING") {
+    self.skipWaiting();
+  }
 });
 
 self.addEventListener("activate", (event) => {

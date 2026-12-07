@@ -279,3 +279,180 @@ test("v2.0: highlight-to-card fill, TOC heading extraction, and comparison matri
   assert.match(matrixMd, /\[\[Attention Is All You Need\]\]/);
   assert.match(matrixMd, /\[\[LoRA: Low-Rank Adaptation of Large Language Models\]\]/);
 });
+
+test("Security: plaintext export strips aiApiKey AND resets custom aiBaseUrl, encrypted preserves both", async () => {
+  const { store } = await loadModules();
+  let state = store.createDefaultState();
+  state = store.updateSettings(state, {
+    aiBaseUrl: "https://user:secret@internal-proxy.corp.local/v1",
+    aiApiKey: "sk-live-secret-token-123456",
+    aiModel: "custom-model",
+  });
+
+  const plainJson = store.exportBackupJson(state);
+  const plainParsed = JSON.parse(plainJson);
+  assert.equal(plainParsed.data.settings.aiApiKey, "", "Plaintext export must strip aiApiKey");
+  assert.equal(
+    plainParsed.data.settings.aiBaseUrl,
+    "https://api.openai.com/v1",
+    "Plaintext export must reset custom aiBaseUrl to default"
+  );
+  assert.equal(plainParsed.data.settings.aiModel, "custom-model");
+
+  const encrypted = await store.encryptBackup(state, "strong-passphrase-2026");
+  const decrypted = await store.decryptBackup(encrypted, "strong-passphrase-2026");
+  assert.equal(decrypted.settings.aiApiKey, "sk-live-secret-token-123456");
+  assert.equal(decrypted.settings.aiBaseUrl, "https://user:secret@internal-proxy.corp.local/v1");
+});
+
+test("Security: validateBackupPayload & importBackupJson reject malformed or corrupted backups", async () => {
+  const { store } = await loadModules();
+
+  assert.throws(() => store.importBackupJson("not-json"), /JSON 解析失败/);
+  assert.throws(() => store.importBackupJson("null"), /无效/);
+  assert.throws(() => store.importBackupJson("[]"), /无效/);
+  assert.throws(
+    () => store.importBackupJson(JSON.stringify({ format: "paper-folio-encrypted-v1", ciphertext: "abc" })),
+    /加密备份/
+  );
+  assert.throws(
+    () => store.importBackupJson(JSON.stringify({ format: "unknown-format-v9", data: { papers: [] } })),
+    /不支持的备份格式/
+  );
+  assert.throws(
+    () => store.importBackupJson(JSON.stringify({ format: "paper-folio-backup-v1", data: { papers: [] } })),
+    /不包含有效的论文列表/
+  );
+  assert.throws(
+    () => store.importBackupJson(JSON.stringify({ format: "paper-folio-backup-v1", data: { papers: [null] } })),
+    /已损坏/
+  );
+  assert.throws(
+    () => store.importBackupJson(JSON.stringify({ format: "paper-folio-backup-v1", data: { papers: [{ title: "   " }] } })),
+    /缺少有效标题/
+  );
+  assert.throws(
+    () =>
+      store.importBackupJson(
+        JSON.stringify({
+          format: "paper-folio-backup-v1",
+          data: { papers: [{ title: "Valid", highlights: [{ color: "amber" }] }] },
+        })
+      ),
+    /高亮已损坏/
+  );
+  assert.throws(
+    () =>
+      store.importBackupJson(
+        JSON.stringify({
+          format: "paper-folio-backup-v1",
+          data: { papers: [{ title: "Valid" }], settings: ["bad"] },
+        })
+      ),
+    /settings/
+  );
+});
+
+test("Security: crypto hardening (passphrase >= 8 on new encrypt, legacy decrypt compat, PBKDF2 bounds & salt/iv lengths)", async () => {
+  const { store } = await loadModules();
+  const state = store.createDefaultState();
+
+  // New encrypt requires >= 8 chars
+  await assert.rejects(() => store.encryptBackup(state, "1234567"), /至少需要 8 位/);
+
+  // Legacy backup encrypted with a 4-char passphrase must still decrypt cleanly
+  const subtle = globalThis.crypto.subtle;
+  const legacyPass = "1234";
+  const salt = globalThis.crypto.getRandomValues(new Uint8Array(16));
+  const iv = globalThis.crypto.getRandomValues(new Uint8Array(12));
+  const baseKey = await subtle.importKey("raw", new TextEncoder().encode(legacyPass), { name: "PBKDF2" }, false, ["deriveKey"]);
+  const aesKey = await subtle.deriveKey(
+    { name: "PBKDF2", salt, iterations: 210000, hash: "SHA-256" },
+    baseKey,
+    { name: "AES-GCM", length: 256 },
+    false,
+    ["encrypt"]
+  );
+  const plainBytes = new TextEncoder().encode(
+    JSON.stringify({ format: "paper-folio-backup-v1", exportedAt: new Date().toISOString(), data: state })
+  );
+  const cipherBuf = await subtle.encrypt({ name: "AES-GCM", iv }, aesKey, plainBytes);
+  const toB64 = (u8) => Buffer.from(u8).toString("base64");
+  const legacyEnvelope = {
+    format: "paper-folio-encrypted-v1",
+    kdf: { name: "PBKDF2", hash: "SHA-256", iterations: 210000 },
+    cipher: "AES-256-GCM",
+    salt: toB64(salt),
+    iv: toB64(iv),
+    ciphertext: toB64(new Uint8Array(cipherBuf)),
+  };
+  const decryptedLegacy = await store.decryptBackup(JSON.stringify(legacyEnvelope), legacyPass);
+  assert.equal(decryptedLegacy.papers.length, 2);
+
+  // PBKDF2 iterations bounds check (100000 <= iterations <= 600000)
+  const lowIter = { ...legacyEnvelope, kdf: { ...legacyEnvelope.kdf, iterations: 1000 } };
+  await assert.rejects(() => store.decryptBackup(JSON.stringify(lowIter), legacyPass), /迭代次数/);
+
+  const highIter = { ...legacyEnvelope, kdf: { ...legacyEnvelope.kdf, iterations: 1000000 } };
+  await assert.rejects(() => store.decryptBackup(JSON.stringify(highIter), legacyPass), /迭代次数/);
+
+  // Invalid salt / iv lengths
+  const badSalt = { ...legacyEnvelope, salt: toB64(new Uint8Array(8)) };
+  await assert.rejects(() => store.decryptBackup(JSON.stringify(badSalt), legacyPass), /salt 长度无效/);
+
+  const badIv = { ...legacyEnvelope, iv: toB64(new Uint8Array(8)) };
+  await assert.rejects(() => store.decryptBackup(JSON.stringify(badIv), legacyPass), /iv 长度无效/);
+});
+
+test("Persistence: saveState returns { ok, rev }, handles QuotaExceededError, and detects cross-tab _rev conflict", async () => {
+  const { store } = await loadModules();
+  const backing = new Map();
+  const mockStorage = {
+    getItem: (k) => (backing.has(k) ? backing.get(k) : null),
+    setItem: (k, v) => backing.set(k, String(v)),
+  };
+
+  // Tab A and Tab B load initial state
+  const stateA = store.loadState(mockStorage);
+  const res1 = store.saveState(stateA, mockStorage);
+  assert.equal(res1.ok, true);
+  assert.equal(res1.rev, 1);
+  assert.equal(stateA._rev, 1);
+
+  // Tab B loads rev 1 and saves rev 2
+  const stateB = store.loadState(mockStorage);
+  assert.equal(stateB._rev, 1);
+  const resB = store.saveState(store.updatePaper(stateB, stateB.papers[0].id, { title: "Tab B Title" }), mockStorage);
+  assert.equal(resB.ok, true);
+  assert.equal(resB.rev, 2);
+
+  // Tab A (stale at rev 1) tries to save -> must detect conflict and NOT overwrite Tab B
+  const conflictRes = store.saveState(stateA, mockStorage);
+  assert.equal(conflictRes.ok, false);
+  assert.equal(conflictRes.conflict, true);
+  assert.equal(store.loadState(mockStorage).papers[0].title, "Tab B Title");
+
+  // QuotaExceededError handling
+  const quotaStorage = {
+    getItem: () => null,
+    setItem: () => {
+      const err = new Error("Storage quota exceeded");
+      err.name = "QuotaExceededError";
+      throw err;
+    },
+  };
+  const quotaRes = store.saveState(stateA, quotaStorage);
+  assert.equal(quotaRes.ok, false);
+  assert.equal(quotaRes.conflict, false);
+  assert.equal(quotaRes.quotaExceeded, true);
+  assert.match(quotaRes.error, /QuotaExceededError/);
+});
+
+test("PWA Service Worker: does not auto-skipWaiting on install and handles SKIP_WAITING message", () => {
+  const swSource = fs.readFileSync(path.join(webDir, "sw.js"), "utf8");
+  const installBlock = swSource.match(/addEventListener\("install",[\s\S]*?\}\);/);
+  assert.ok(installBlock, "sw.js must have an install listener");
+  assert.doesNotMatch(installBlock[0], /skipWaiting\(/, "sw.js must not auto-skipWaiting inside install");
+  assert.match(swSource, /addEventListener\("message"/);
+  assert.match(swSource, /SKIP_WAITING/);
+});

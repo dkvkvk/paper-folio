@@ -1,7 +1,10 @@
 import {
+  STORAGE_KEY,
+  DEFAULT_AI_BASE_URL,
   HIGHLIGHT_COLORS,
   PAPER_STATUSES,
   VALID_COLORS,
+  VALID_STATUSES,
   createDefaultState,
   loadState,
   saveState,
@@ -58,6 +61,7 @@ let paletteIndex = 0;
 let paletteItems = [];
 
 const mediaDark = window.matchMedia("(prefers-color-scheme: dark)");
+const MAX_BACKUP_FILE_BYTES = 10 * 1024 * 1024; // 10 MB
 
 /* ---------- Helpers ---------- */
 
@@ -70,12 +74,50 @@ function escapeHtml(str) {
     .replace(/'/g, "&#39;");
 }
 
+function safeHighlightColor(color) {
+  return VALID_COLORS.includes(color) ? color : "amber";
+}
+
+function safePaperStatus(status) {
+  return VALID_STATUSES.includes(status) ? status : "to-read";
+}
+
+function safeHttpUrl(raw) {
+  const str = String(raw || "").trim();
+  if (!str) return null;
+  try {
+    const parsed = new URL(str);
+    if (parsed.protocol === "http:" || parsed.protocol === "https:") {
+      return parsed.href;
+    }
+  } catch {
+    // Invalid URL
+  }
+  return null;
+}
+
+function cssEscapeAttr(val) {
+  const str = String(val || "");
+  if (globalThis.CSS && typeof globalThis.CSS.escape === "function") {
+    return globalThis.CSS.escape(str);
+  }
+  return str.replace(/["\\]/g, "\\$&");
+}
+
 function getActivePaper() {
   return state.papers.find((p) => p.id === state.activePaperId) || state.papers[0];
 }
 
-function persist() {
-  saveState(state);
+function persist(options) {
+  const res = saveState(state, globalThis.localStorage, options);
+  if (!res.ok) {
+    if (res.conflict) {
+      showToast("检测到其他标签页已修改数据，为避免覆盖已暂停保存，请刷新页面同步。", 5000);
+    } else {
+      showToast(`保存失败：${res.error || "本地存储空间不足"}`, 4500);
+    }
+  }
+  return res;
 }
 
 function showToast(msg, duration = 2600) {
@@ -213,7 +255,8 @@ function injectHighlightsIntoHtml(html, highlights) {
       if (idx !== -1) {
         const before = seg.slice(0, idx);
         const after = seg.slice(idx + escapedQuote.length);
-        const markHtml = `<mark class="hl hl-${h.color}" data-hl-id="${escapeHtml(h.id)}" title="点击查看或编辑批注">${escapedQuote}</mark>`;
+        const safeColor = safeHighlightColor(h.color);
+        const markHtml = `<mark class="hl hl-${safeColor}" data-hl-id="${escapeHtml(h.id)}" title="点击查看或编辑批注">${escapedQuote}</mark>`;
         parts.splice(i, 1, before, markHtml, after);
         break; // Highlight first occurrence cleanly
       }
@@ -351,12 +394,13 @@ function renderLibrary() {
     li.className = `paper-item${p.id === state.activePaperId ? " active" : ""}`;
     li.dataset.paperId = p.id;
 
-    const statusKey = p.status || "to-read";
-    const stars = p.rating ? `★${p.rating}` : "";
+    const statusKey = safePaperStatus(p.status);
+    const rating = Math.max(0, Math.min(5, Math.round(Number(p.rating) || 0)));
+    const stars = rating ? `★${rating}` : "";
     const metaParts = [p.venue || p.year || "本地文献", `${p.highlights.length} 条高亮`, stars].filter(Boolean);
     li.innerHTML = `
       <div class="paper-item-main">
-        <span class="paper-item-title"><i class="status-dot status-dot-${escapeHtml(statusKey)}" title="${escapeHtml(PAPER_STATUSES[statusKey]?.label || "待读")}"></i>${escapeHtml(p.title)}</span>
+        <span class="paper-item-title"><i class="status-dot status-dot-${statusKey}" title="${escapeHtml(PAPER_STATUSES[statusKey].label)}"></i>${escapeHtml(p.title)}</span>
         <span class="paper-item-meta">${escapeHtml(metaParts.join(" · "))}</span>
       </div>
       <button type="button" class="paper-del-btn" data-del-paper="${escapeHtml(p.id)}" title="删除这篇论文" aria-label="删除 ${escapeHtml(p.title)}">×</button>
@@ -376,13 +420,14 @@ function renderPaperHighlights(paper) {
   }
 
   for (const h of paper.highlights) {
-    const meta = HIGHLIGHT_COLORS[h.color] || HIGHLIGHT_COLORS.amber;
+    const safeColor = safeHighlightColor(h.color);
+    const meta = HIGHLIGHT_COLORS[safeColor];
     const li = document.createElement("li");
-    li.className = `hl-card hl-card-${h.color}`;
+    li.className = `hl-card hl-card-${safeColor}`;
     li.dataset.hlCardId = h.id;
     li.innerHTML = `
       <div class="hl-card-head">
-        <span class="hl-badge"><span class="dot dot-${h.color}"></span>${escapeHtml(meta.label)}</span>
+        <span class="hl-badge"><span class="dot dot-${safeColor}"></span>${escapeHtml(meta.label)}</span>
         <div class="row">
           <button type="button" class="btn-quiet btn-xs" data-to-card="${escapeHtml(h.id)}" title="将此高亮与批注填入右侧论文卡片">填入卡片</button>
           <button type="button" class="btn-quiet btn-xs" data-cycle-hl="${escapeHtml(h.id)}" title="切换高亮颜色">换色</button>
@@ -449,10 +494,10 @@ function renderReaderView() {
 
   // Status & 5-Star Rating
   const statusSel = $("#reader-status-select");
-  if (statusSel) statusSel.value = paper.status || "to-read";
+  if (statusSel) statusSel.value = safePaperStatus(paper.status);
   const starsEl = $("#reader-stars");
   if (starsEl) {
-    const rating = Number(paper.rating) || 0;
+    const rating = Math.max(0, Math.min(5, Math.round(Number(paper.rating) || 0)));
     starsEl.innerHTML = [1, 2, 3, 4, 5]
       .map((n) => `<button type="button" class="star-btn${n <= rating ? " on" : ""}" data-rate="${n}" title="评为 ${n} 星" aria-label="${n} 星">★</button>`)
       .join("");
@@ -468,10 +513,12 @@ function renderReaderView() {
   }
 
   const srcLink = $("#reader-source-link");
-  if (paper.source && /^https?:\/\//i.test(paper.source)) {
-    srcLink.href = paper.source;
+  const safeSource = safeHttpUrl(paper.source);
+  if (safeSource) {
+    srcLink.href = safeSource;
     srcLink.hidden = false;
   } else {
+    srcLink.removeAttribute("href");
     srcLink.hidden = true;
   }
 
@@ -587,13 +634,13 @@ function applyHighlightColor(color) {
   const updated = getActivePaper();
   const newest = updated.highlights[updated.highlights.length - 1];
   if (newest) {
-    const input = document.querySelector(`[data-note-hl="${newest.id}"]`);
+    const input = document.querySelector(`[data-note-hl="${cssEscapeAttr(newest.id)}"]`);
     if (input) {
       input.focus();
       input.scrollIntoView({ behavior: "smooth", block: "nearest" });
     }
   }
-  showToast(`已添加「${HIGHLIGHT_COLORS[color].label}」高亮`);
+  showToast(`已添加「${HIGHLIGHT_COLORS[safeHighlightColor(color)].label}」高亮`);
 }
 
 /* ---------- Wikilink & Tag Navigation ---------- */
@@ -735,14 +782,16 @@ function renderComparisonMatrix() {
   }
   tbody.innerHTML = rows
     .map((p) => {
-      const statusLabel = PAPER_STATUSES[p.status]?.label || "待读";
-      const stars = p.rating ? "★".repeat(p.rating) : "";
+      const statusKey = safePaperStatus(p.status);
+      const statusLabel = PAPER_STATUSES[statusKey].label;
+      const rating = Math.max(0, Math.min(5, Math.round(Number(p.rating) || 0)));
+      const stars = rating ? "★".repeat(rating) : "";
       return `
         <tr>
           <td>
             <button type="button" class="matrix-paper-link" data-open-paper="${escapeHtml(p.id)}">${escapeHtml(p.title)}</button>
             <div class="small muted">${escapeHtml([p.venue, p.year].filter(Boolean).join(" · "))}</div>
-            <div class="small"><i class="status-dot status-dot-${escapeHtml(p.status || "to-read")}"></i>${escapeHtml(statusLabel)} <span style="color: var(--accent-warm)">${stars}</span></div>
+            <div class="small"><i class="status-dot status-dot-${statusKey}"></i>${escapeHtml(statusLabel)} <span style="color: var(--accent-warm)">${stars}</span></div>
           </td>
           <td>${escapeHtml(p.card?.problem || "—")}</td>
           <td>${escapeHtml(p.card?.method || "—")}</td>
@@ -774,9 +823,10 @@ function openReviewModal() {
 function renderReviewCard() {
   const item = reviewDeck[reviewIndex];
   if (!item) return;
-  const meta = HIGHLIGHT_COLORS[item.hl.color] || HIGHLIGHT_COLORS.amber;
+  const safeColor = safeHighlightColor(item.hl.color);
+  const meta = HIGHLIGHT_COLORS[safeColor];
   $("#review-progress").textContent = `${reviewIndex + 1} / ${reviewDeck.length}`;
-  $("#review-color-badge").innerHTML = `<span class="dot dot-${item.hl.color}"></span>${escapeHtml(meta.label)}`;
+  $("#review-color-badge").innerHTML = `<span class="dot dot-${safeColor}"></span>${escapeHtml(meta.label)}`;
   $("#review-paper-title").textContent = item.paper.title;
   $("#review-quote").textContent = `“${item.hl.quote}”`;
   $("#review-note").textContent = item.hl.note || "（这条高亮暂未填写批注，试着用自己的话复述其核心含义）";
@@ -854,12 +904,13 @@ function renderExcerptInbox() {
   }
 
   for (const { paper, hl } of items) {
-    const meta = HIGHLIGHT_COLORS[hl.color] || HIGHLIGHT_COLORS.amber;
+    const safeColor = safeHighlightColor(hl.color);
+    const meta = HIGHLIGHT_COLORS[safeColor];
     const li = document.createElement("li");
-    li.className = `hl-card hl-card-${hl.color}`;
+    li.className = `hl-card hl-card-${safeColor}`;
     li.innerHTML = `
       <div class="hl-card-head">
-        <span class="hl-badge"><span class="dot dot-${hl.color}"></span>${escapeHtml(meta.label)}</span>
+        <span class="hl-badge"><span class="dot dot-${safeColor}"></span>${escapeHtml(meta.label)}</span>
         <button type="button" class="inbox-paper-btn" data-open-paper="${escapeHtml(paper.id)}">${escapeHtml(paper.title)} ↗</button>
       </div>
       <p class="hl-quote">“${escapeHtml(hl.quote)}”</p>
@@ -873,7 +924,7 @@ function renderExcerptInbox() {
 
 function renderSettingsView() {
   applyAppearance();
-  $("#cfg-ai-url").value = state.settings.aiBaseUrl || "https://api.openai.com/v1";
+  $("#cfg-ai-url").value = state.settings.aiBaseUrl || DEFAULT_AI_BASE_URL;
   $("#cfg-ai-model").value = state.settings.aiModel || "gpt-4o-mini";
   $("#cfg-ai-key").value = state.settings.aiApiKey || "";
 }
@@ -896,7 +947,7 @@ async function runAiAssistant() {
     return;
   }
 
-  const baseUrl = (state.settings.aiBaseUrl || "https://api.openai.com/v1").replace(/\/+$/, "");
+  const baseUrl = (state.settings.aiBaseUrl || DEFAULT_AI_BASE_URL).replace(/\/+$/, "");
   const model = state.settings.aiModel || "gpt-4o-mini";
   const btn = $("#btn-ai-run");
   btn.disabled = true;
@@ -1324,7 +1375,7 @@ function bindEvents() {
     }
     const mark = e.target.closest("mark[data-hl-id]");
     if (mark) {
-      const id = mark.dataset.hlId;
+      const id = cssEscapeAttr(mark.dataset.hlId);
       const card = document.querySelector(`[data-hl-card-id="${id}"]`);
       const input = document.querySelector(`[data-note-hl="${id}"]`);
       if (card) {
@@ -1492,7 +1543,7 @@ function bindEvents() {
   $("#ai-config-form").addEventListener("submit", (e) => {
     e.preventDefault();
     state = updateSettings(state, {
-      aiBaseUrl: $("#cfg-ai-url").value.trim() || "https://api.openai.com/v1",
+      aiBaseUrl: $("#cfg-ai-url").value.trim() || DEFAULT_AI_BASE_URL,
       aiModel: $("#cfg-ai-model").value.trim() || "gpt-4o-mini",
       aiApiKey: $("#cfg-ai-key").value.trim(),
     });
@@ -1513,19 +1564,30 @@ function bindEvents() {
   $("#btn-export-json").addEventListener("click", () => {
     const json = exportBackupJson(state);
     downloadText(`paper-folio-backup-${new Date().toISOString().slice(0, 10)}.json`, json, "application/json");
-    showToast("已导出明文 JSON 备份");
+    showToast("已导出明文 JSON 备份（已自动剔除 API Key 与自定义 Base URL）");
   });
 
   $("#input-import-json").addEventListener("change", async (e) => {
     const file = e.target.files?.[0];
     if (!file) return;
     try {
+      if (file.size > MAX_BACKUP_FILE_BYTES) {
+        showToast("导入失败：备份文件超过 10MB 大小上限。", 3600);
+        return;
+      }
       const text = await file.text();
-      state = importBackupJson(text);
-      persist();
+      const imported = importBackupJson(text);
+      const paperCount = imported.papers.length;
+      const highlightCount = imported.papers.reduce((sum, p) => sum + (p.highlights?.length || 0), 0);
+      if (!window.confirm(`即将导入备份：共 ${paperCount} 篇论文、${highlightCount} 条高亮。\n导入将替换当前本地文献库，确定继续吗？`)) {
+        showToast("已取消导入");
+        return;
+      }
+      state = { ...imported, _rev: state._rev || 0 };
+      persist({ force: true });
       applyAppearance();
       renderReaderView();
-      showToast(`已导入 ${state.papers.length} 篇论文备份`);
+      showToast(`已导入 ${paperCount} 篇论文备份`);
     } catch (err) {
       showToast(`导入失败：${err.message}`, 3600);
     } finally {
@@ -1535,7 +1597,8 @@ function bindEvents() {
 
   // AES-256-GCM Encrypted backup
   $("#btn-export-enc").addEventListener("click", async () => {
-    const pass = $("#backup-passphrase").value;
+    const passEl = $("#backup-passphrase");
+    const pass = passEl.value;
     try {
       const encrypted = await encryptBackup(state, pass);
       downloadText(
@@ -1546,34 +1609,55 @@ function bindEvents() {
       showToast("已使用 AES-256-GCM 加密导出备份");
     } catch (err) {
       showToast(err.message, 3200);
+    } finally {
+      passEl.value = "";
     }
   });
 
   $("#input-import-enc").addEventListener("change", async (e) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    const pass = $("#backup-passphrase").value;
+    const passEl = $("#backup-passphrase");
+    const pass = passEl.value;
     try {
+      if (file.size > MAX_BACKUP_FILE_BYTES) {
+        showToast("导入失败：加密备份文件超过 10MB 大小上限。", 3600);
+        return;
+      }
       const text = await file.text();
-      state = await decryptBackup(text, pass);
-      persist();
+      const imported = await decryptBackup(text, pass);
+      const paperCount = imported.papers.length;
+      const highlightCount = imported.papers.reduce((sum, p) => sum + (p.highlights?.length || 0), 0);
+      if (!window.confirm(`解密成功：共 ${paperCount} 篇论文、${highlightCount} 条高亮。\n导入将替换当前本地文献库，确定继续吗？`)) {
+        showToast("已取消导入");
+        return;
+      }
+      state = { ...imported, _rev: state._rev || 0 };
+      persist({ force: true });
       applyAppearance();
       renderReaderView();
-      showToast(`解密成功，已恢复 ${state.papers.length} 篇论文`);
+      showToast(`解密成功，已恢复 ${paperCount} 篇论文`);
     } catch (err) {
       showToast(err.message, 3600);
     } finally {
       e.target.value = "";
+      passEl.value = "";
     }
   });
 
   $("#btn-reset-demo").addEventListener("click", () => {
     if (!confirm("确定重置为内置的两篇示例论文吗？当前未备份的本地笔记将被覆盖。")) return;
-    state = createDefaultState();
-    persist();
+    state = { ...createDefaultState(), _rev: state._rev || 0 };
+    persist({ force: true });
     applyAppearance();
     renderReaderView();
     showToast("已恢复内置示例工作台");
+  });
+
+  // Cross-tab storage sync notification
+  window.addEventListener("storage", (e) => {
+    if (e.key !== STORAGE_KEY) return;
+    showToast("检测到其他标签页已修改研笺数据，请刷新页面以同步最新内容。", 5000);
   });
 
   // Command palette input & keyboard navigation
@@ -1775,19 +1859,51 @@ function registerServiceWorker() {
   if (location.protocol !== "https:" && location.hostname !== "localhost" && location.hostname !== "127.0.0.1") {
     return;
   }
+
+  const hadController = Boolean(navigator.serviceWorker.controller);
+  let waitingWorker = null;
+  let userRequestedReload = false;
+  let reloading = false;
+
+  const showUpdateNotice = (worker) => {
+    waitingWorker = worker;
+    const notice = $("#update-notice");
+    if (notice) notice.hidden = false;
+  };
+
+  navigator.serviceWorker.addEventListener("controllerchange", () => {
+    if (!hadController || !userRequestedReload || reloading) return;
+    reloading = true;
+    location.reload();
+  });
+
   navigator.serviceWorker.register("./sw.js").then((reg) => {
+    if (reg.waiting && hadController) {
+      showUpdateNotice(reg.waiting);
+    }
     reg.addEventListener("updatefound", () => {
       const installing = reg.installing;
       if (!installing) return;
       installing.addEventListener("statechange", () => {
         if (installing.state === "installed" && navigator.serviceWorker.controller) {
-          $("#update-notice").hidden = false;
+          showUpdateNotice(reg.waiting || installing);
         }
       });
     });
   }).catch(() => {});
 
-  $("#btn-reload-sw").addEventListener("click", () => location.reload());
+  $("#btn-reload-sw").addEventListener("click", () => {
+    if (isEditMode) {
+      const ok = window.confirm("当前正处于「编辑原文」模式，刷新将丢失尚未保存的修改。确定立即刷新启用新版本吗？");
+      if (!ok) return;
+    }
+    userRequestedReload = true;
+    if (waitingWorker) {
+      waitingWorker.postMessage({ type: "SKIP_WAITING" });
+    } else {
+      location.reload();
+    }
+  });
 }
 
 /* ---------- Boot ---------- */
